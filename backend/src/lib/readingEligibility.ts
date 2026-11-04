@@ -2,6 +2,11 @@ export const READING_ACCOUNT_STATUSES = ["ACTIVE", "SUSPENDED", "DISCONNECTED"] 
 export const LEGACY_READABLE_METER_STATUSES = ["INACTIVE", "REMOVED"] as const;
 export const LEGACY_METER_WARNING = "Meter marked inactive/removed";
 export const DISCONNECTED_METER_WARNING = "Disconnected meter";
+export const READING_BASELINE_APPROVAL_STATUS = "APPROVED" as const;
+
+export function readingEstablishesBaseline(approvalStatus: string) {
+  return approvalStatus === READING_BASELINE_APPROVAL_STATUS;
+}
 
 export type ReadingEligibilityAssignment = {
   assignmentId: bigint;

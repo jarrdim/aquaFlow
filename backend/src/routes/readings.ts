@@ -5,6 +5,7 @@ import { requireAuth, requireRole, requireRoleOrPermission, requireScopedPermiss
 import {
   buildReadingWorklistPage,
   LEGACY_READABLE_METER_STATUSES,
+  READING_BASELINE_APPROVAL_STATUS,
   READING_ACCOUNT_STATUSES,
   readingEligibilityWarning,
   requestedRoutesAreAllowed,
@@ -119,6 +120,15 @@ const worklistReadingInclude = {
   events: { include: { performer: true }, orderBy: { createdAt: "desc" as const } },
 };
 
+// Only an approved reading can establish the next meter baseline. Pending and
+// rejected readings stay in the audit history but must never become the
+// previous reading shown in the worklist or enforced during capture.
+const approvedBaselineReading = {
+  where: { approvalStatus: READING_BASELINE_APPROVAL_STATUS },
+  orderBy: [{ readingDate: "desc" as const }, { readingId: "desc" as const }],
+  take: 1,
+};
+
 function worklistSearch(search: string, exact: boolean): Prisma.MeterAssignmentWhereInput {
   const text = exact
     ? { equals: search, mode: Prisma.QueryMode.insensitive }
@@ -222,7 +232,7 @@ async function getEligibleAssignments(
     where: baseWhere,
     include: includeDetails
       ? {
-          meter: { include: { readings: { orderBy: [{ readingDate: "desc" }, { readingId: "desc" }], take: 1 } } },
+          meter: { include: { readings: approvedBaselineReading } },
           account: {
             include: {
               customer: true,
@@ -1049,7 +1059,7 @@ readingsRouter.get("/worklist", worklistViewAccess, async (req, res, next) => {
         ? await prisma.meterAssignment.findMany({
             where: { assignmentId: { in: assignmentIds } },
             include: {
-              meter: { include: { readings: { orderBy: [{ readingDate: "desc" }, { readingId: "desc" }], take: 1 } } },
+              meter: { include: { readings: approvedBaselineReading } },
               account: {
                 include: {
                   customer: true,

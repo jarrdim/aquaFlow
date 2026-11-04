@@ -7,6 +7,7 @@ import {
   filterReadingAssignmentsBySearch,
   isReadableAccountStatus,
   readingEligibilityWarning,
+  readingEstablishesBaseline,
   requestedRoutesAreAllowed,
   resolveReadableAssignments,
   routeAssignmentDeletionIssue,
@@ -44,6 +45,12 @@ test("ACTIVE, SUSPENDED and DISCONNECTED accounts are readable, while CLOSED acc
   assert.equal(isReadableAccountStatus("SUSPENDED"), true);
   assert.equal(isReadableAccountStatus("CLOSED"), false);
   assert.equal(isReadableAccountStatus("DISCONNECTED"), true);
+});
+
+test("only approved readings establish the next previous-reading baseline", () => {
+  assert.equal(readingEstablishesBaseline("APPROVED"), true);
+  assert.equal(readingEstablishesBaseline("PENDING"), false);
+  assert.equal(readingEstablishesBaseline("REJECTED"), false);
 });
 
 test("a disconnected meter remains visible for reading capture", () => {
