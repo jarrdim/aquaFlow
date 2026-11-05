@@ -627,7 +627,7 @@ export function NotificationSend() {
 }
 
 function GeneralSmsBroadcast({ modeSwitch }: { modeSwitch: ReactNode }) {
-  const [audience, setAudience] = useState<Row>({ totalCustomers: 0, smsReady: 0, missingPhone: 0 });
+  const [audience, setAudience] = useState<Row>({ totalCustomers: 0, smsReady: 0, missingPhone: 0, smsOptOut: 0 });
   const [message, setMessage] = useState("");
   const [scheduledAt, setScheduledAt] = useState("");
   const [loading, setLoading] = useState(true);
@@ -678,7 +678,7 @@ function GeneralSmsBroadcast({ modeSwitch }: { modeSwitch: ReactNode }) {
         </form>
       </Card>
       <div className="space-y-5">
-        <Card title="Audience readiness"><div className="space-y-3"><div className="flex items-center justify-between rounded-xl bg-sky-50 p-4"><span className="text-sm font-semibold text-sky-800">Active customers</span><strong className="text-xl">{Number(audience.totalCustomers).toLocaleString()}</strong></div><div className="flex items-center justify-between rounded-xl bg-emerald-50 p-4"><span className="text-sm font-semibold text-emerald-800">Mobile number available</span><strong className="text-xl text-emerald-700">{Number(audience.smsReady).toLocaleString()}</strong></div><div className="flex items-center justify-between rounded-xl bg-amber-50 p-4"><span className="text-sm font-semibold text-amber-800">Missing mobile number</span><strong className="text-xl text-amber-700">{Number(audience.missingPhone).toLocaleString()}</strong></div></div></Card>
+        <Card title="Audience readiness"><div className="space-y-3"><div className="flex items-center justify-between rounded-xl bg-sky-50 p-4"><span className="text-sm font-semibold text-sky-800">Active customers</span><strong className="text-xl">{Number(audience.totalCustomers).toLocaleString()}</strong></div><div className="flex items-center justify-between rounded-xl bg-emerald-50 p-4"><span className="text-sm font-semibold text-emerald-800">Eligible for SMS</span><strong className="text-xl text-emerald-700">{Number(audience.smsReady).toLocaleString()}</strong></div><div className="flex items-center justify-between rounded-xl bg-amber-50 p-4"><span className="text-sm font-semibold text-amber-800">Missing mobile number</span><strong className="text-xl text-amber-700">{Number(audience.missingPhone).toLocaleString()}</strong></div><div className="flex items-center justify-between rounded-xl bg-slate-100 p-4"><span className="text-sm font-semibold text-slate-700">SMS excluded by preference</span><strong className="text-xl text-slate-700">{Number(audience.smsOptOut).toLocaleString()}</strong></div></div></Card>
         <Card title="Delivery workflow"><ol className="space-y-4 text-sm text-slate-600"><li className="flex gap-3"><span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-sky-100 font-bold text-sky-700">1</span><span>Review the audience and compose the announcement.</span></li><li className="flex gap-3"><span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-sky-100 font-bold text-sky-700">2</span><span>Confirm once to create auditable queued notifications.</span></li><li className="flex gap-3"><span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-sky-100 font-bold text-sky-700">3</span><span>Open the delivery queue to process messages in safe provider batches.</span></li></ol></Card>
       </div>
     </div>

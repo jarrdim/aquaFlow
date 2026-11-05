@@ -172,7 +172,12 @@ function ColumnChart({ items }: { items: ChartItem[] }) {
   );
 }
 
-function CollectionTrend({ rows }: { rows: Row[] }) {
+function CollectionTrend({ rows, allTimeTotal, allTimePayments, collectionStartDate }: {
+  rows: Row[];
+  allTimeTotal: number;
+  allTimePayments: number;
+  collectionStartDate?: string;
+}) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(1000);
@@ -243,6 +248,14 @@ function CollectionTrend({ rows }: { rows: Row[] }) {
   const periodLabel = rows.length
     ? `${dayLabel(rows[0].date)}–${dayLabel(rows[rows.length - 1].date)}`
     : "the selected period";
+  const collectionStartLabel = collectionStartDate
+    ? new Date(collectionStartDate).toLocaleDateString("en-GB", {
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+        timeZone: "UTC",
+      })
+    : "the first recorded payment";
 
   return (
     <Card
@@ -251,8 +264,10 @@ function CollectionTrend({ rows }: { rows: Row[] }) {
       action={<Link to="/payments/reports/daily" className="text-xs font-semibold text-aqua-700">Collection report →</Link>}
     >
       <div className="mb-4 flex flex-wrap items-center gap-x-8 gap-y-2">
-        <div><span className="text-xs text-slate-500">Month total</span><strong className="ml-2 text-lg text-slate-900">{money(total)}</strong></div>
-        <div><span className="text-xs text-slate-500">Posted payments</span><strong className="ml-2 text-lg text-slate-900">{payments.toLocaleString()}</strong></div>
+        <div><span className="text-xs text-slate-500">Total since start</span><strong className="ml-2 text-lg text-emerald-700">{money(allTimeTotal)}</strong></div>
+        <div><span className="text-xs text-slate-500">All-time payments</span><strong className="ml-2 text-lg text-slate-900">{allTimePayments.toLocaleString()}</strong><span className="ml-1 text-xs text-slate-400">since {collectionStartLabel}</span></div>
+        <div><span className="text-xs text-slate-500">Trend-period total</span><strong className="ml-2 text-lg text-slate-900">{money(total)}</strong></div>
+        <div><span className="text-xs text-slate-500">Period payments</span><strong className="ml-2 text-lg text-slate-900">{payments.toLocaleString()}</strong></div>
       </div>
       <div className="w-full overflow-hidden rounded-xl border border-emerald-100 bg-gradient-to-b from-emerald-50/70 to-white">
         {points.length ? (
@@ -433,12 +448,17 @@ export default function OperationalDashboard() {
             <Kpi label="Meters" value={compact(data.meters?.total)} detail={`${compact(data.meters?.status?.ACTIVE)} active installations`} tone="bg-cyan-50 text-cyan-700" icon={<MiniIcon path="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 4v2m-5.7.3 1.5 1.5M5 14H3m18 0h-2m-1.3-5.7-1.5 1.5M12 14l3-3" />} />
             <Kpi label="Reading completion" value={`${number(data.readings?.completionPercent).toLocaleString()}%`} detail={`${compact(data.readings?.captured)} of ${compact(data.readings?.totalMeters)} meters captured`} tone="bg-sky-50 text-sky-700" icon={<MiniIcon path="M5 3h14v18H5zM8 7h8m-8 4h8m-8 4h5" />} />
             <Kpi label="Current billing" value={money(data.billing?.totalBilling)} detail={`${compact(generated)} bills generated`} tone="bg-emerald-50 text-emerald-700" icon={<MiniIcon path="M6 2h9l4 4v16H6zM14 2v5h5M9 12h7m-7 4h7" />} />
-            <Kpi label="Collections" value={money(data.payments?.total)} detail={`${compact(data.payments?.payments)} posted payments this month`} tone="bg-amber-50 text-amber-700" icon={<MiniIcon path="M3 6h18v13H3zM3 10h18m-5 5h2" />} />
+            <Kpi label="Total collections" value={money(data.payments?.allTimeTotal)} detail={`${compact(data.payments?.allTimePayments)} posted payments since records began`} tone="bg-amber-50 text-amber-700" icon={<MiniIcon path="M3 6h18v13H3zM3 10h18m-5 5h2" />} />
             <Kpi label="Total arrears" value={money(data.arrears?.totalArrears)} detail={`${compact(data.arrears?.customersInArrears)} customer accounts`} tone="bg-red-50 text-red-700" icon={<MiniIcon path="M12 8v5m0 4h.01M10.3 3.7 2.2 18a2 2 0 0 0 1.8 3h16a2 2 0 0 0 1.8-3L13.7 3.7a2 2 0 0 0-3.4 0Z" />} />
           </div>
 
           <div className="mt-4">
-            <CollectionTrend rows={data.payments?.dailyCollections ?? []} />
+            <CollectionTrend
+              rows={data.payments?.dailyCollections ?? []}
+              allTimeTotal={number(data.payments?.allTimeTotal)}
+              allTimePayments={number(data.payments?.allTimePayments)}
+              collectionStartDate={data.payments?.collectionStartDate}
+            />
           </div>
 
           <div className="mt-4 grid gap-4 xl:grid-cols-2">

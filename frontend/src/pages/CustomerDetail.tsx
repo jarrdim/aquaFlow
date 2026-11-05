@@ -23,6 +23,7 @@ interface Customer {
   alternativePhone?: string;
   emailAddress?: string;
   preferredLanguage: string;
+  smsOptOut: boolean;
   status: string;
   registrationDate: string;
   accounts?: Account[];
@@ -229,7 +230,7 @@ export default function CustomerDetail() {
   const [documentPreview, setDocumentPreview] = useState<{ url: string; document: CustomerDocument } | null>(null);
 
   const [editing, setEditing] = useState(false);
-  const [editForm, setEditForm] = useState<Record<string, string>>({});
+  const [editForm, setEditForm] = useState<Record<string, any>>({});
   const [fieldErrors, setFieldErrors] = useState<Record<string, string[]>>({});
   const [showPortalForm, setShowPortalForm] = useState(false);
   const [portalSaving, setPortalSaving] = useState(false);
@@ -343,6 +344,7 @@ export default function CustomerDetail() {
       alternativePhone: c.alternativePhone ?? "",
       emailAddress:     c.emailAddress ?? "",
       preferredLanguage: c.preferredLanguage ?? "EN",
+      smsOptOut:         Boolean(c.smsOptOut),
       status:           c.status,
     });
   }
@@ -381,10 +383,11 @@ export default function CustomerDetail() {
       if (!rawId || !customer) return;
       // Only send fields relevant to this customer's type — avoids sending
       // organizationName="" for INDIVIDUAL customers which trips min(1) validation
-      const payload: Record<string, string> = {
+      const payload: Record<string, unknown> = {
         status:            editForm.status,
         preferredLanguage: editForm.preferredLanguage,
         phoneNumber:       editForm.phoneNumber,
+        smsOptOut:          Boolean(editForm.smsOptOut),
       };
       if (editForm.alternativePhone) payload.alternativePhone = editForm.alternativePhone;
       if (editForm.emailAddress)     payload.emailAddress     = editForm.emailAddress;
@@ -880,6 +883,18 @@ export default function CustomerDetail() {
               </SearchableSelect>
             </Field>
           </div>
+          <label className={`flex cursor-pointer items-start gap-3 rounded-xl border p-4 transition ${editForm.smsOptOut ? "border-amber-300 bg-amber-50" : "border-slate-200 bg-slate-50"}`}>
+            <input
+              type="checkbox"
+              className="mt-1 h-4 w-4 rounded border-slate-300 text-aqua-700 focus:ring-aqua-600"
+              checked={Boolean(editForm.smsOptOut)}
+              onChange={(event) => setEditForm((current) => ({ ...current, smsOptOut: event.target.checked }))}
+            />
+            <span>
+              <span className="block font-semibold text-slate-800">Do not send SMS notifications</span>
+              <span className="mt-1 block text-xs leading-5 text-slate-500">Exclude this customer from bill messages, balance reminders, broadcasts, invoices and every other customer-linked SMS. Email and in-app messages remain available.</span>
+            </span>
+          </label>
           <div className="flex gap-2 pt-1">
             <button type="submit" className="px-4 py-2 text-sm font-medium bg-aqua-700 hover:bg-aqua-600 text-white rounded-lg shadow-sm transition-colors">
               Save Changes
@@ -920,6 +935,7 @@ export default function CustomerDetail() {
                 <InfoRow label="Customer ID" value={customer.customerNumber} />
                 <InfoRow label="Customer type" value={customer.customerType === "INDIVIDUAL" ? "Individual" : "Organization"} />
                 <InfoRow label="Phone" value={privacyMode ? maskPhone(customer.phoneNumber) : customer.phoneNumber} />
+                <InfoRow label="SMS notifications" value={customer.smsOptOut ? <StatusBadge status="OPTED OUT" /> : <StatusBadge status="ENABLED" />} />
                 <InfoRow label="Email" value={privacyMode ? maskEmail(customer.emailAddress) : customer.emailAddress} />
                 <InfoRow label="Address" value={privacyMode ? maskAddress(primaryProperty?.physicalAddress) : primaryProperty?.physicalAddress} />
                 <InfoRow label="Registered" value={date(customer.registrationDate)} />

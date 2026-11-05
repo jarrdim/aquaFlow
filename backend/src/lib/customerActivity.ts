@@ -15,6 +15,7 @@ const AUDITED_CUSTOMER_FIELDS = [
   "alternativePhone",
   "emailAddress",
   "preferredLanguage",
+  "smsOptOut",
   "status",
 ] as const;
 

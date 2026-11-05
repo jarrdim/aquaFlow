@@ -143,6 +143,7 @@ model Customer {
   alternativePhone   String?  @map("alternative_phone")
   emailAddress       String?  @map("email_address")
   preferredLanguage  String   @default("EN") @map("preferred_language")
+  smsOptOut          Boolean  @default(false) @map("sms_opt_out")
   status             String   @default("ACTIVE")
   registrationDate   DateTime @default(now()) @map("registration_date") @db.Date
   createdBy          BigInt?  @map("created_by")

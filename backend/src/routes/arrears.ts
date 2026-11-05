@@ -295,6 +295,13 @@ async function queueApprovedDebtNotices(
     const channel = notice.deliveryChannel === "SMS_PDF"
       ? "SMS"
       : notice.deliveryChannel;
+    if (channel === "SMS" && notice.account.customer.smsOptOut) {
+      await tx.debtNotice.update({
+        where: { noticeId: notice.noticeId },
+        data: { deliveryStatus: "CANCELLED", updatedAt: new Date() },
+      });
+      continue;
+    }
     const recipient = channel === "SMS"
       ? notice.account.customer.phoneNumber
       : channel === "EMAIL"
@@ -501,7 +508,9 @@ arrearsRouter.post("/reminders", officer, async (req, res, next) => {
     let queued = 0;
     await prisma.$transaction(async (tx) => {
       for (const account of accounts) {
+        let accountQueued = 0;
         for (const channel of data.channels) {
+          if (channel === "SMS" && account.customer.smsOptOut) continue;
           const recipient =
             channel === "SMS"
               ? account.customer.phoneNumber
@@ -540,7 +549,9 @@ arrearsRouter.post("/reminders", officer, async (req, res, next) => {
             },
           });
           queued++;
+          accountQueued++;
         }
+        if (!accountQueued) continue;
         await tx.debtNotice.create({
           data: {
             noticeNumber: `REM-${Date.now()}-${String(account.accountId)}`,
@@ -1015,6 +1026,8 @@ arrearsRouter.post("/notices/:id/send", supervisor, async (req, res, next) => {
     const channel = notice.deliveryChannel === "SMS_PDF"
       ? "SMS"
       : notice.deliveryChannel;
+    if (channel === "SMS" && notice.account.customer.smsOptOut)
+      return res.status(409).json({ error: "The customer has opted out of SMS notifications" });
     const recipient = (channel === "SMS"
       ? notice.account.customer.phoneNumber
       : channel === "EMAIL"

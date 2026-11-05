@@ -419,7 +419,7 @@ async function failAttempt(
 async function processOneDelivery(notificationId: bigint) {
   let notification = await prisma.notification.findUnique({
     where: { notificationId },
-    include: { provider: true, account: { include: { customer: true } }, bill: { select: { status: true } } },
+    include: { provider: true, customer: true, account: { include: { customer: true } }, bill: { select: { status: true } } },
   });
   if (
     !notification ||
@@ -429,6 +429,42 @@ async function processOneDelivery(notificationId: bigint) {
   if (notification.retryCount >= notification.maxRetries) return notification;
   if (notification.scheduledAt && notification.scheduledAt > new Date())
     return notification;
+  const smsCustomer = notification.customer ?? notification.account?.customer;
+  if (notification.channel === "SMS" && smsCustomer?.smsOptOut) {
+    const now = new Date();
+    const reason = "SMS delivery blocked by the customer's communication preference";
+    const notificationBillId = notification.billId;
+    return prisma.$transaction(async (tx) => {
+      const cancelled = await tx.notification.update({
+        where: { notificationId },
+        data: {
+          deliveryStatus: "CANCELLED",
+          failureReason: reason,
+          lastAttemptAt: now,
+          updatedAt: now,
+        },
+        include,
+      });
+      if (notificationBillId) {
+        await tx.billNotification.updateMany({
+          where: { billId: notificationBillId, channel: "SMS", status: "QUEUED" },
+          data: { status: "CANCELLED" },
+        });
+        const previouslySent = await tx.notification.count({
+          where: {
+            billId: notificationBillId,
+            notificationId: { not: notificationId },
+            deliveryStatus: { in: ["SENT", "DELIVERED"] },
+          },
+        });
+        await tx.bill.update({
+          where: { billId: notificationBillId },
+          data: { notificationStatus: previouslySent ? "SENT" : "NOT_SENT", updatedAt: now },
+        });
+      }
+      return cancelled;
+    });
+  }
   if (
     notificationRequiresPostedBill(notification.notificationType, Boolean(notification.bill)) &&
     (!notification.bill || !isFinalBillNotificationEligible(notification.bill))
@@ -492,7 +528,7 @@ async function processOneDelivery(notificationId: bigint) {
     notification = await prisma.notification.update({
       where: { notificationId },
       data: { messageBody, updatedAt: new Date() },
-      include: { provider: true, account: { include: { customer: true } }, bill: { select: { status: true } } },
+      include: { provider: true, customer: true, account: { include: { customer: true } }, bill: { select: { status: true } } },
     });
   }
 
@@ -1342,7 +1378,8 @@ notificationsRouter.get("/audience", managers, async (req, res, next) => {
       items: items.map((account) => ({
         ...account,
         customerName: customerName(account.customer),
-        hasSms: Boolean(account.customer.phoneNumber),
+        hasSms: Boolean(account.customer.phoneNumber) && !account.customer.smsOptOut,
+        smsOptOut: account.customer.smsOptOut,
         hasEmail: Boolean(account.customer.emailAddress),
       })),
       total,
@@ -1357,13 +1394,14 @@ notificationsRouter.get("/audience", managers, async (req, res, next) => {
 
 notificationsRouter.get("/broadcast-audience", managers, async (_req, res, next) => {
   try {
-    const where = { status: "ACTIVE", phoneNumber: { not: "" } };
-    const [totalCustomers, smsReady, missingPhone] = await Promise.all([
+    const where = { status: "ACTIVE", phoneNumber: { not: "" }, smsOptOut: false };
+    const [totalCustomers, smsReady, missingPhone, smsOptOut] = await Promise.all([
       prisma.customer.count({ where: { status: "ACTIVE" } }),
       prisma.customer.count({ where }),
       prisma.customer.count({ where: { status: "ACTIVE", phoneNumber: "" } }),
+      prisma.customer.count({ where: { status: "ACTIVE", phoneNumber: { not: "" }, smsOptOut: true } }),
     ]);
-    res.json({ totalCustomers, smsReady, missingPhone });
+    res.json({ totalCustomers, smsReady, missingPhone, smsOptOut });
   } catch (error) {
     next(error);
   }
@@ -1378,7 +1416,7 @@ notificationsRouter.post("/send-general-broadcast", managers, async (req, res, n
 
   try {
     const customers = await prisma.customer.findMany({
-      where: { status: "ACTIVE", phoneNumber: { not: "" } },
+      where: { status: "ACTIVE", phoneNumber: { not: "" }, smsOptOut: false },
       select: { customerId: true, customerNumber: true, customerType: true, organizationName: true, firstName: true, middleName: true, lastName: true, phoneNumber: true },
       orderBy: { customerNumber: "asc" },
     });
@@ -1556,6 +1594,7 @@ notificationsRouter.post("/send-bulk", managers, async (req, res, next) => {
     const data: any[] = [];
     const skipped = {
       missingSms: 0,
+      smsOptOut: 0,
       missingEmail: 0,
       unavailableTemplate: 0,
       duplicateQueued: 0,
@@ -1567,6 +1606,10 @@ notificationsRouter.post("/send-bulk", managers, async (req, res, next) => {
         balance: money(account.currentBalance),
       };
       for (const { channel, template } of templateEntries) {
+        if (channel === "SMS" && account.customer.smsOptOut) {
+          skipped.smsOptOut += 1;
+          continue;
+        }
         if (queuedDuplicateKeys.has(`${String(account.accountId)}:${channel}`)) {
           skipped.duplicateQueued += 1;
           continue;
@@ -1733,6 +1776,13 @@ notificationsRouter.post("/send", managers, async (req, res, next) => {
           })
         : null;
     for (const channel of parsed.data.channels) {
+      if (channel === "SMS" && account.customer.smsOptOut) {
+        skipped.push({
+          channel,
+          reason: "Customer has opted out of SMS notifications.",
+        });
+        continue;
+      }
       const queuedDuplicate = await prisma.notification.findFirst({
         where: {
           accountId: account.accountId,

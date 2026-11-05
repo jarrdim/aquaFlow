@@ -43,6 +43,7 @@ const createCustomerSchema = z
     alternativePhone: z.string().optional(),
     emailAddress: z.string().email().optional(),
     preferredLanguage: z.enum(["EN", "SW"]).default("EN"),
+    smsOptOut: z.boolean().default(false),
     documents: z.array(z.object({
       documentReference: z.string().trim().min(1).max(100),
       title: z.string().trim().min(1).max(200),
@@ -638,6 +639,7 @@ const updateCustomerSchema = z.object({
     .or(z.literal(""))
     .transform((v) => (v === "" ? undefined : v)),
   preferredLanguage:  z.enum(["EN", "SW"]).optional(),
+  smsOptOut:           z.boolean().optional(),
   status:             z.enum(["ACTIVE", "INACTIVE", "SUSPENDED", "CLOSED"]).optional(),
 });
 
@@ -941,6 +943,7 @@ customersRouter.post(
           alternativePhone: data.alternativePhone,
           emailAddress: data.emailAddress,
           preferredLanguage: data.preferredLanguage,
+          smsOptOut: data.smsOptOut,
           createdBy: req.user ? BigInt(req.user.userId) : null,
           documents: data.documents.length ? {
             create: data.documents.map((document) => ({

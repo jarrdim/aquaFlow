@@ -2200,7 +2200,7 @@ paymentsRouter.get("/dashboard/summary", revenueDashboardViewer, async (req, res
       : new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
     const trendEnd = new Date(finalDay);
     const trendWhere = { valueDate: { gte: trendFrom, lte: to }, paymentStatus: "POSTED" };
-    const [payments, pendingReversals, receipts, recentPayments, trendPayments] = await Promise.all([
+    const [payments, pendingReversals, receipts, recentPayments, trendPayments, allTimePosted] = await Promise.all([
       prisma.payment.findMany({
         where: paymentWhere,
         select: {
@@ -2228,6 +2228,12 @@ paymentsRouter.get("/dashboard/summary", revenueDashboardViewer, async (req, res
         where: trendWhere,
         select: { amount: true, valueDate: true },
         orderBy: { valueDate: "asc" },
+      }),
+      prisma.payment.aggregate({
+        where: { paymentStatus: "POSTED" },
+        _sum: { amount: true },
+        _count: { _all: true },
+        _min: { valueDate: true },
       }),
     ]);
     const valid = payments.filter((p: any) => p.paymentStatus === "POSTED");
@@ -2272,6 +2278,9 @@ paymentsRouter.get("/dashboard/summary", revenueDashboardViewer, async (req, res
       channels,
       channelBreakdowns,
       payments: valid.length,
+      allTimeTotal: round(Number(allTimePosted._sum.amount ?? 0)),
+      allTimePayments: allTimePosted._count._all,
+      collectionStartDate: allTimePosted._min.valueDate,
       unmatched: payments.filter(
         (p: any) =>
           p.paymentStatus !== "REVERSED" && p.matchingStatus === "UNMATCHED",

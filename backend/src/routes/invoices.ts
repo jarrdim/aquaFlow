@@ -81,6 +81,10 @@ async function sendInvoiceNotifications(invoiceId: bigint, channels: Array<"SMS"
   const created: any[] = [];
   const skipped: Array<{ channel: string; reason: string }> = [];
   for (const channel of [...new Set(channels)]) {
+    if (channel === "SMS" && invoice.account.customer.smsOptOut) {
+      skipped.push({ channel, reason: "Customer has opted out of SMS notifications." });
+      continue;
+    }
     const recipient = channel === "SMS" ? invoice.account.customer.phoneNumber : invoice.account.customer.emailAddress;
     if (!recipient) {
       skipped.push({ channel, reason: `Customer has no ${channel === "SMS" ? "phone number" : "email address"}.` });
