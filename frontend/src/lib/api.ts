@@ -213,6 +213,8 @@ export const api = {
     }),
   removeCustomer: (id: string) =>
     request(`/customers/${id}`, { method: "DELETE" }),
+  clearMistakenCustomer: (id: string, data: { confirmation: string; reason: string }) =>
+    request(`/customers/${id}/clear-mistake`, { method: "POST", body: JSON.stringify(data) }),
   createCustomerPortalAccess: (id: string, data: { phoneNumber: string; password: string }) =>
     request(`/customers/${id}/portal-access`, {
       method: "POST",

@@ -3,7 +3,7 @@ import { Prisma } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { prisma } from "../lib/prisma";
-import { isSystemAdmin, requireAuth, requireRoleOrPermission, requireScopedPermission, SCOPED_STAFF_ROLES } from "../middleware/auth";
+import { isSystemAdmin, requireAuth, requireRole, requireRoleOrPermission, requireScopedPermission, SCOPED_STAFF_ROLES } from "../middleware/auth";
 import {
   buildCustomerProfileChanges,
   compareCustomerActivityNewestFirst,
@@ -15,6 +15,12 @@ export const customersRouter = Router();
 customersRouter.use(requireAuth);
 const customerViewAccess = requireScopedPermission(SCOPED_STAFF_ROLES, ["CUSTOMER_VIEW"]);
 const customerManageAccess = requireScopedPermission(SCOPED_STAFF_ROLES, ["CUSTOMER_MANAGE"]);
+const systemAdminAccess = requireRole("SYSTEM_ADMIN");
+
+const clearMistakenCustomerSchema = z.object({
+  confirmation: z.string().trim().min(1),
+  reason: z.string().trim().min(10).max(1000),
+});
 
 function normalizeKenyanPhone(value: unknown) {
   if (typeof value !== "string") return value;
@@ -221,6 +227,152 @@ customersRouter.delete("/:id", customerManageAccess, async (req, res, next) => {
     }
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2010" && error.meta?.code === "23503") {
       return res.status(409).json({ error: "This customer still has a linked operational record and cannot be removed safely" });
+    }
+    next(error);
+  }
+});
+
+customersRouter.post("/:id/clear-mistake", systemAdminAccess, async (req, res, next) => {
+  if (!/^\d+$/.test(req.params.id)) return res.status(400).json({ error: "Invalid customer id" });
+  const parsed = clearMistakenCustomerSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({
+      error: "Type the customer or account number and provide a reason of at least 10 characters",
+    });
+  }
+
+  const customerId = BigInt(req.params.id);
+  try {
+    const customer = await prisma.customer.findUnique({
+      where: { customerId },
+      select: {
+        customerId: true,
+        customerNumber: true,
+        createdAt: true,
+        accounts: {
+          select: {
+            accountId: true,
+            accountNumber: true,
+            propertyId: true,
+            openingBalance: true,
+            currentBalance: true,
+            createdAt: true,
+          },
+        },
+      },
+    });
+    if (!customer) return res.status(404).json({ error: "Customer not found" });
+    if (!customer.accounts.length) {
+      return res.status(409).json({
+        error: "This customer has no service account. Use the standard Remove action instead.",
+      });
+    }
+
+    const confirmation = parsed.data.confirmation.toUpperCase();
+    const validReferences = [
+      customer.customerNumber,
+      ...customer.accounts.map((account) => account.accountNumber),
+    ].map((reference) => reference.toUpperCase());
+    if (!validReferences.includes(confirmation)) {
+      return res.status(400).json({ error: "The confirmation does not match this customer or any linked account number" });
+    }
+
+    const hasNonZeroBalance = customer.accounts.some(
+      (account) => !account.openingBalance.isZero() || !account.currentBalance.isZero(),
+    );
+    if (hasNonZeroBalance) {
+      return res.status(409).json({
+        error: "This record has a non-zero opening or current balance and cannot be cleared",
+      });
+    }
+
+    const accountIds = customer.accounts.map((account) => account.accountId);
+    const propertyIds = Array.from(new Set(customer.accounts.map((account) => account.propertyId)));
+    const [activity] = await prisma.$queryRaw<Array<{ hasOperationalActivity: boolean }>>`
+      SELECT (
+        EXISTS (SELECT 1 FROM aquaflow.users WHERE customer_id = ${customerId}) OR
+        EXISTS (SELECT 1 FROM aquaflow.customer_account_access WHERE account_id IN (${Prisma.join(accountIds)})) OR
+        EXISTS (SELECT 1 FROM aquaflow.meter_assignments WHERE account_id IN (${Prisma.join(accountIds)})) OR
+        EXISTS (SELECT 1 FROM aquaflow.meter_replacements WHERE account_id IN (${Prisma.join(accountIds)})) OR
+        EXISTS (SELECT 1 FROM aquaflow.meter_readings WHERE account_id IN (${Prisma.join(accountIds)})) OR
+        EXISTS (SELECT 1 FROM aquaflow.bills WHERE account_id IN (${Prisma.join(accountIds)})) OR
+        EXISTS (SELECT 1 FROM aquaflow.payments WHERE account_id IN (${Prisma.join(accountIds)})) OR
+        EXISTS (SELECT 1 FROM aquaflow.receipts WHERE account_id IN (${Prisma.join(accountIds)})) OR
+        EXISTS (SELECT 1 FROM aquaflow.suspense_payments WHERE account_id IN (${Prisma.join(accountIds)})) OR
+        EXISTS (SELECT 1 FROM aquaflow.mpesa_stk_requests WHERE account_id IN (${Prisma.join(accountIds)})) OR
+        EXISTS (SELECT 1 FROM aquaflow.payment_plans WHERE account_id IN (${Prisma.join(accountIds)})) OR
+        EXISTS (SELECT 1 FROM aquaflow.promises_to_pay WHERE account_id IN (${Prisma.join(accountIds)})) OR
+        EXISTS (SELECT 1 FROM aquaflow.debt_notices WHERE account_id IN (${Prisma.join(accountIds)})) OR
+        EXISTS (SELECT 1 FROM aquaflow.disconnection_list_items WHERE account_id IN (${Prisma.join(accountIds)})) OR
+        EXISTS (SELECT 1 FROM aquaflow.debt_write_offs WHERE account_id IN (${Prisma.join(accountIds)})) OR
+        EXISTS (SELECT 1 FROM aquaflow.arrears_actions WHERE account_id IN (${Prisma.join(accountIds)})) OR
+        EXISTS (SELECT 1 FROM aquaflow.account_balance_reconciliations WHERE account_id IN (${Prisma.join(accountIds)})) OR
+        EXISTS (SELECT 1 FROM aquaflow.account_adjustments WHERE account_id IN (${Prisma.join(accountIds)})) OR
+        EXISTS (SELECT 1 FROM aquaflow.manual_invoices WHERE account_id IN (${Prisma.join(accountIds)})) OR
+        EXISTS (SELECT 1 FROM aquaflow.service_requests WHERE customer_id = ${customerId} OR account_id IN (${Prisma.join(accountIds)})) OR
+        EXISTS (SELECT 1 FROM aquaflow.new_connection_applications WHERE customer_id = ${customerId}) OR
+        EXISTS (SELECT 1 FROM aquaflow.reconnection_requests WHERE customer_id = ${customerId}) OR
+        EXISTS (SELECT 1 FROM aquaflow.work_orders WHERE property_id IN (${Prisma.join(propertyIds)})) OR
+        EXISTS (
+          SELECT 1 FROM aquaflow.notifications
+          WHERE (customer_id = ${customerId} OR account_id IN (${Prisma.join(accountIds)}))
+            AND notification_type <> 'NEW_CUSTOMER_WELCOME'
+        )
+      ) AS "hasOperationalActivity"`;
+    if (activity?.hasOperationalActivity) {
+      return res.status(409).json({
+        error: "This account has a login, meter, bill, payment, request, notification, or other operational history and cannot be cleared",
+      });
+    }
+
+    const result = await prisma.$transaction(async (tx) => {
+      const clearance = await tx.customerRecordClearance.create({
+        data: {
+          customerNumber: customer.customerNumber,
+          accountNumbers: customer.accounts.map((account) => account.accountNumber),
+          reason: parsed.data.reason,
+          clearedBy: BigInt(req.user!.authUserId ?? req.user!.userId),
+          snapshot: {
+            customerId: customer.customerId.toString(),
+            customerNumber: customer.customerNumber,
+            customerCreatedAt: customer.createdAt.toISOString(),
+            accounts: customer.accounts.map((account) => ({
+              accountId: account.accountId.toString(),
+              accountNumber: account.accountNumber,
+              propertyId: account.propertyId.toString(),
+              createdAt: account.createdAt.toISOString(),
+            })),
+          },
+        },
+      });
+
+      await tx.notification.updateMany({
+        where: { customerId, notificationType: "NEW_CUSTOMER_WELCOME" },
+        data: { customerId: null, accountId: null },
+      });
+      await tx.customerDocument.deleteMany({ where: { customerId } });
+      await tx.customerProfileChange.deleteMany({ where: { customerId } });
+      await tx.customerAccount.deleteMany({ where: { customerId } });
+      await tx.property.deleteMany({
+        where: {
+          propertyId: { in: propertyIds },
+          ownerCustomerId: customerId,
+          accounts: { none: {} },
+        },
+      });
+      await tx.customer.delete({ where: { customerId } });
+      return clearance.clearanceId;
+    });
+
+    res.json({
+      message: `${customer.customerNumber} and ${customer.accounts.length} unused ${customer.accounts.length === 1 ? "account" : "accounts"} cleared. Audit reference ${result}.`,
+      clearanceId: result,
+    });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && (error.code === "P2003" || (error.code === "P2010" && error.meta?.code === "23503"))) {
+      return res.status(409).json({
+        error: "A linked operational record still references this account, so nothing was cleared",
+      });
     }
     next(error);
   }

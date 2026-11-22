@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { api } from "../lib/api";
+import { api, getSessionUser } from "../lib/api";
 import { encodeId } from "../lib/hashids";
 import { SearchableSelect } from "../components/SearchableSelect";
 import { SweetAlertToast } from "../components/SweetAlertToast";
@@ -175,6 +175,10 @@ export default function Customers() {
   const [bulkStatus, setBulkStatus] = useState("ACTIVE");
   const [updating, setUpdating] = useState(false);
   const [removingCustomerId, setRemovingCustomerId] = useState("");
+  const [clearTarget, setClearTarget] = useState<Customer | null>(null);
+  const [clearConfirmation, setClearConfirmation] = useState("");
+  const [clearReason, setClearReason] = useState("");
+  const [clearingCustomer, setClearingCustomer] = useState(false);
   const [withoutActiveMeter, setWithoutActiveMeter] = useState(0);
   const [showImport, setShowImport] = useState(false);
   const [importRows, setImportRows] = useState<Record<string, unknown>[]>([]);
@@ -340,6 +344,36 @@ export default function Customers() {
       setError(err instanceof Error ? err.message : "The customer could not be removed.");
     } finally {
       setRemovingCustomerId("");
+    }
+  }
+
+  function openClearMistake(customer: Customer) {
+    setError("");
+    setSuccess("");
+    setClearConfirmation("");
+    setClearReason("");
+    setClearTarget(customer);
+  }
+
+  async function clearMistakenCustomer(event: FormEvent) {
+    event.preventDefault();
+    if (!clearTarget) return;
+    setClearingCustomer(true);
+    setError("");
+    try {
+      const result = await api.clearMistakenCustomer(clearTarget.customerId, {
+        confirmation: clearConfirmation.trim(),
+        reason: clearReason.trim(),
+      });
+      setClearTarget(null);
+      setSuccess(result.message ?? `${clearTarget.customerNumber} cleared.`);
+      const nextPage = customers.length === 1 && page > 1 ? page - 1 : page;
+      if (nextPage !== page) setPage(nextPage);
+      else await load(search, statusFilter, meterAssignmentFilter, nextPage);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "The mistaken record could not be cleared.");
+    } finally {
+      setClearingCustomer(false);
     }
   }
 
@@ -720,6 +754,39 @@ export default function Customers() {
 
   return (
     <div className="mx-auto max-w-[1600px] px-5 py-6 lg:px-8">
+      {clearTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="clear-mistake-title">
+          <section className="w-full max-w-lg rounded-2xl bg-white shadow-2xl">
+            <div className="border-b border-red-100 px-6 py-5">
+              <h2 id="clear-mistake-title" className="text-xl font-extrabold text-slate-900">Clear mistaken customer record</h2>
+              <p className="mt-2 text-sm leading-6 text-slate-600">
+                This permanently removes the customer, all unused service accounts, and unused properties. Accounts with a balance, meter, bill, payment, request, login, or other operational history are automatically blocked.
+              </p>
+            </div>
+            <form onSubmit={clearMistakenCustomer} className="space-y-4 p-6">
+              <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm">
+                <div className="font-bold text-red-900">{customerName(clearTarget)}</div>
+                <div className="mt-1 text-red-800">{clearTarget.customerNumber}</div>
+                <div className="mt-1 text-xs text-red-700">Accounts: {clearTarget.accounts.map((account) => account.accountNumber).join(", ")}</div>
+              </div>
+              <label className="block text-sm font-semibold text-slate-700">
+                Reason for clearing
+                <textarea required minLength={10} maxLength={1000} rows={3} value={clearReason} onChange={(event) => setClearReason(event.target.value)} placeholder="Explain how the record was created by mistake" className="mt-1.5 w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-red-400 focus:ring-4 focus:ring-red-500/10" />
+              </label>
+              <label className="block text-sm font-semibold text-slate-700">
+                Type <span className="font-extrabold text-slate-900">{clearTarget.accounts[0]?.accountNumber ?? clearTarget.customerNumber}</span> to confirm
+                <input required value={clearConfirmation} onChange={(event) => setClearConfirmation(event.target.value)} autoComplete="off" className="mt-1.5 h-11 w-full rounded-xl border border-slate-200 px-3.5 text-sm outline-none focus:border-red-400 focus:ring-4 focus:ring-red-500/10" />
+              </label>
+              <div className="flex justify-end gap-3 border-t border-slate-100 pt-5">
+                <button type="button" disabled={clearingCustomer} onClick={() => setClearTarget(null)} className="h-11 rounded-xl border border-slate-200 px-5 text-sm font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-40">Cancel</button>
+                <button disabled={clearingCustomer || clearReason.trim().length < 10 || clearConfirmation.trim().toUpperCase() !== (clearTarget.accounts[0]?.accountNumber ?? clearTarget.customerNumber).toUpperCase()} className="h-11 rounded-xl bg-red-700 px-5 text-sm font-bold text-white hover:bg-red-800 disabled:cursor-not-allowed disabled:opacity-40">
+                  {clearingCustomer ? "Checking and clearing…" : "Permanently clear record"}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
       {meterTarget && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-sm"
@@ -1328,6 +1395,16 @@ export default function Customers() {
                               className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700 transition hover:border-red-300 hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-50"
                             >
                               {removingCustomerId === customer.customerId ? "Removing…" : "Remove"}
+                            </button>
+                          )}
+                          {customer.accountCount > 0 && getSessionUser()?.roles.includes("SYSTEM_ADMIN") && (
+                            <button
+                              type="button"
+                              disabled={clearingCustomer}
+                              onClick={() => openClearMistake(customer)}
+                              className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700 transition hover:border-red-300 hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              Clear mistake
                             </button>
                           )}
                         </div>

@@ -179,6 +179,23 @@ model CustomerProfileChange {
   @@schema("aquaflow")
 }
 
+model CustomerRecordClearance {
+  clearanceId    BigInt   @id @default(autoincrement()) @map("clearance_id")
+  customerNumber String   @map("customer_number")
+  accountNumbers String[] @map("account_numbers")
+  reason          String
+  snapshot        Json
+  clearedBy       BigInt?  @map("cleared_by")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  clearer User? @relation("CustomerRecordClearanceActor", fields: [clearedBy], references: [userId], onDelete: SetNull)
+
+  @@index([customerNumber, createdAt(sort: Desc)])
+  @@index([clearedBy, createdAt(sort: Desc)])
+  @@map("customer_record_clearances")
+  @@schema("aquaflow")
+}
+
 model CustomerDocument {
   customerDocumentId BigInt   @id @default(autoincrement()) @map("document_id")
   customerId         BigInt   @map("customer_id")
@@ -352,6 +369,7 @@ model User {
   createdNotificationProviders   NotificationProvider[]         @relation("NotificationProviderCreator")
   requestedNotifications         Notification[]                 @relation("NotificationRequester")
   customerProfileChanges         CustomerProfileChange[]        @relation("CustomerProfileChangeActor")
+  customerRecordClearances       CustomerRecordClearance[]       @relation("CustomerRecordClearanceActor")
   createdPaymentPlans            PaymentPlan[]                  @relation("PaymentPlanCreator")
   approvedPaymentPlans           PaymentPlan[]                  @relation("PaymentPlanApprover")
   recordedPromises               PromiseToPay[]                 @relation("PromiseRecorder")
