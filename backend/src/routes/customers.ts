@@ -300,15 +300,17 @@ customersRouter.post("/:id/clear-mistake", systemAdminAccess, async (req, res, n
         applicationNumber: true,
         status: true,
         amountPaid: true,
+        quotationTotal: true,
         paymentReference: true,
         workOrderId: true,
       },
     });
-    if (linkedConnections.some((application) => !application.amountPaid.isZero() || application.paymentReference)) {
-      return res.status(409).json({
-        error: "A linked connection application has a recorded payment and cannot be cleared. Finance must review and reallocate or reverse it first.",
-      });
-    }
+    const paidConnections = linkedConnections.filter(
+      (application) => !application.amountPaid.isZero() || Boolean(application.paymentReference),
+    );
+    const unpaidConnections = linkedConnections.filter(
+      (application) => application.amountPaid.isZero() && !application.paymentReference,
+    );
     const linkedWorkOrderIds = linkedConnections.flatMap((application) =>
       application.workOrderId ? [application.workOrderId] : [],
     );
@@ -396,14 +398,16 @@ customersRouter.post("/:id/clear-mistake", systemAdminAccess, async (req, res, n
               connectionApplicationId: application.connectionApplicationId.toString(),
               applicationNumber: application.applicationNumber,
               status: application.status,
+              amountPaid: application.amountPaid.toString(),
+              paymentReference: application.paymentReference,
               workOrderId: application.workOrderId?.toString() ?? null,
             })),
           },
         },
       });
 
-      if (linkedConnections.length) {
-        const applicationIds = linkedConnections.map((application) => application.connectionApplicationId);
+      if (unpaidConnections.length) {
+        const applicationIds = unpaidConnections.map((application) => application.connectionApplicationId);
         // Explicit cleanup keeps this rollback compatible with older upgraded
         // databases that may not yet have every ON DELETE CASCADE constraint.
         await tx.$executeRaw`DELETE FROM aquaflow.field_inspection_photos WHERE connection_application_id IN (${Prisma.join(applicationIds)})`;
@@ -413,6 +417,28 @@ customersRouter.post("/:id/clear-mistake", systemAdminAccess, async (req, res, n
         });
         await tx.newConnectionApplication.deleteMany({
           where: { connectionApplicationId: { in: applicationIds } },
+        });
+      }
+      for (const application of paidConnections) {
+        const resetStatus = application.quotationTotal.isZero() || application.amountPaid.gte(application.quotationTotal)
+          ? "APPROVED"
+          : "PARTIALLY_PAID";
+        await tx.newConnectionApplication.update({
+          where: { connectionApplicationId: application.connectionApplicationId },
+          data: {
+            customerId: null,
+            accountId: null,
+            workOrderId: null,
+            status: resetStatus,
+          },
+        });
+        await tx.newConnectionActivity.create({
+          data: {
+            connectionApplicationId: application.connectionApplicationId,
+            activityType: "CUSTOMER_LINK_RESET",
+            notes: `Mistaken customer ${customer.customerNumber} and accounts ${customer.accounts.map((account) => account.accountNumber).join(", ")} cleared. Existing payment retained; application reset to ${resetStatus}. Reason: ${parsed.data.reason}`,
+            performedBy: BigInt(req.user!.authUserId ?? req.user!.userId),
+          },
         });
       }
       if (linkedWorkOrderIds.length) {
@@ -446,7 +472,7 @@ customersRouter.post("/:id/clear-mistake", systemAdminAccess, async (req, res, n
     });
 
     res.json({
-      message: `${customer.customerNumber}, ${customer.accounts.length} unused ${customer.accounts.length === 1 ? "account" : "accounts"}${linkedConnections.length ? `, and ${linkedConnections.length} mistaken connection ${linkedConnections.length === 1 ? "workflow" : "workflows"}` : ""} cleared. Audit reference ${result}.`,
+      message: `${customer.customerNumber} and ${customer.accounts.length} mistaken ${customer.accounts.length === 1 ? "account" : "accounts"} cleared.${paidConnections.length ? ` ${paidConnections.map((application) => application.applicationNumber).join(", ")} kept with its existing payment and reset for fresh customer creation.` : ""}${unpaidConnections.length ? ` ${unpaidConnections.length} unpaid connection ${unpaidConnections.length === 1 ? "workflow was" : "workflows were"} removed.` : ""} Audit reference ${result}.`,
       clearanceId: result,
     });
   } catch (error) {
