@@ -760,7 +760,7 @@ export default function Customers() {
             <div className="border-b border-red-100 px-6 py-5">
               <h2 id="clear-mistake-title" className="text-xl font-extrabold text-slate-900">Clear mistaken customer record</h2>
               <p className="mt-2 text-sm leading-6 text-slate-600">
-                This permanently removes the customer, all unused service accounts, and unused properties. Accounts with a balance, meter, bill, payment, request, login, or other operational history are automatically blocked.
+                This permanently removes the customer, unused service accounts and properties, plus any linked mistaken new-connection application and installation work order. A balance, payment, receipt, meter, reading, login, service request, reconnection, or unrelated work order will block the entire operation.
               </p>
             </div>
             <form onSubmit={clearMistakenCustomer} className="space-y-4 p-6">

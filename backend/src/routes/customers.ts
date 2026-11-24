@@ -288,11 +288,36 @@ customersRouter.post("/:id/clear-mistake", systemAdminAccess, async (req, res, n
 
     const accountIds = customer.accounts.map((account) => account.accountId);
     const propertyIds = Array.from(new Set(customer.accounts.map((account) => account.propertyId)));
+    const linkedConnections = await prisma.newConnectionApplication.findMany({
+      where: {
+        OR: [
+          { customerId },
+          { accountId: { in: accountIds } },
+        ],
+      },
+      select: {
+        connectionApplicationId: true,
+        applicationNumber: true,
+        status: true,
+        amountPaid: true,
+        paymentReference: true,
+        workOrderId: true,
+      },
+    });
+    if (linkedConnections.some((application) => !application.amountPaid.isZero() || application.paymentReference)) {
+      return res.status(409).json({
+        error: "A linked connection application has a recorded payment and cannot be cleared. Finance must review and reallocate or reverse it first.",
+      });
+    }
+    const linkedWorkOrderIds = linkedConnections.flatMap((application) =>
+      application.workOrderId ? [application.workOrderId] : [],
+    );
+    const workOrderExclusionIds = linkedWorkOrderIds.length ? linkedWorkOrderIds : [BigInt(-1)];
     const [activity] = await prisma.$queryRaw<Array<{
       hasLogin: boolean;
       hasMeterHistory: boolean;
       hasBillingHistory: boolean;
-      hasCustomerWorkflow: boolean;
+      hasOtherWorkflow: boolean;
       hasNotificationHistory: boolean;
     }>>`
       SELECT
@@ -319,14 +344,18 @@ customersRouter.post("/:id/clear-mistake", systemAdminAccess, async (req, res, n
           EXISTS (SELECT 1 FROM aquaflow.arrears_actions WHERE account_id IN (${Prisma.join(accountIds)})) OR
           EXISTS (SELECT 1 FROM aquaflow.account_balance_reconciliations WHERE account_id IN (${Prisma.join(accountIds)})) OR
           EXISTS (SELECT 1 FROM aquaflow.account_adjustments WHERE account_id IN (${Prisma.join(accountIds)})) OR
-          EXISTS (SELECT 1 FROM aquaflow.manual_invoices WHERE account_id IN (${Prisma.join(accountIds)}))
+          EXISTS (SELECT 1 FROM aquaflow.manual_invoices WHERE account_id IN (${Prisma.join(accountIds)})) OR
+          EXISTS (SELECT 1 FROM aquaflow.disconnection_postings WHERE account_id IN (${Prisma.join(accountIds)}))
         ) AS "hasBillingHistory",
         (
           EXISTS (SELECT 1 FROM aquaflow.service_requests WHERE customer_id = ${customerId} OR account_id IN (${Prisma.join(accountIds)})) OR
-          EXISTS (SELECT 1 FROM aquaflow.new_connection_applications WHERE customer_id = ${customerId}) OR
           EXISTS (SELECT 1 FROM aquaflow.reconnection_requests WHERE customer_id = ${customerId}) OR
-          EXISTS (SELECT 1 FROM aquaflow.work_orders WHERE property_id IN (${Prisma.join(propertyIds)}))
-        ) AS "hasCustomerWorkflow",
+          EXISTS (
+            SELECT 1 FROM aquaflow.work_orders
+            WHERE (account_id IN (${Prisma.join(accountIds)}) OR property_id IN (${Prisma.join(propertyIds)}))
+              AND work_order_id NOT IN (${Prisma.join(workOrderExclusionIds)})
+          )
+        ) AS "hasOtherWorkflow",
         EXISTS (
           SELECT 1 FROM aquaflow.notifications
           WHERE (customer_id = ${customerId} OR account_id IN (${Prisma.join(accountIds)}))
@@ -336,7 +365,7 @@ customersRouter.post("/:id/clear-mistake", systemAdminAccess, async (req, res, n
       activity?.hasLogin && "a customer portal login",
       activity?.hasMeterHistory && "meter or reading history",
       activity?.hasBillingHistory && "billing, payment, or debt history",
-      activity?.hasCustomerWorkflow && "a connection, service request, reconnection, or work order",
+      activity?.hasOtherWorkflow && "a service request, reconnection, or unrelated work order",
       activity?.hasNotificationHistory && "non-welcome notification history",
     ].filter((blocker): blocker is string => Boolean(blocker));
     if (blockers.length) {
@@ -363,10 +392,41 @@ customersRouter.post("/:id/clear-mistake", systemAdminAccess, async (req, res, n
               propertyId: account.propertyId.toString(),
               createdAt: account.createdAt.toISOString(),
             })),
+            linkedConnectionWorkflows: linkedConnections.map((application) => ({
+              connectionApplicationId: application.connectionApplicationId.toString(),
+              applicationNumber: application.applicationNumber,
+              status: application.status,
+              workOrderId: application.workOrderId?.toString() ?? null,
+            })),
           },
         },
       });
 
+      if (linkedConnections.length) {
+        const applicationIds = linkedConnections.map((application) => application.connectionApplicationId);
+        // Explicit cleanup keeps this rollback compatible with older upgraded
+        // databases that may not yet have every ON DELETE CASCADE constraint.
+        await tx.$executeRaw`DELETE FROM aquaflow.field_inspection_photos WHERE connection_application_id IN (${Prisma.join(applicationIds)})`;
+        await tx.$executeRaw`DELETE FROM aquaflow.field_inspection_reports WHERE connection_application_id IN (${Prisma.join(applicationIds)})`;
+        await tx.newConnectionActivity.deleteMany({
+          where: { connectionApplicationId: { in: applicationIds } },
+        });
+        await tx.newConnectionApplication.deleteMany({
+          where: { connectionApplicationId: { in: applicationIds } },
+        });
+      }
+      if (linkedWorkOrderIds.length) {
+        await tx.$executeRaw`DELETE FROM aquaflow.work_order_materials WHERE work_order_id IN (${Prisma.join(linkedWorkOrderIds)})`;
+        await tx.$executeRaw`DELETE FROM aquaflow.field_work_order_completion_reports WHERE work_order_id IN (${Prisma.join(linkedWorkOrderIds)})`;
+        await tx.$executeRaw`DELETE FROM aquaflow.field_disconnection_reports WHERE work_order_id IN (${Prisma.join(linkedWorkOrderIds)})`;
+        await tx.$executeRaw`DELETE FROM aquaflow.field_reconnection_reports WHERE work_order_id IN (${Prisma.join(linkedWorkOrderIds)})`;
+        await tx.$executeRaw`DELETE FROM aquaflow.work_order_consumables WHERE work_order_id IN (${Prisma.join(linkedWorkOrderIds)})`;
+        await tx.$executeRaw`DELETE FROM aquaflow.work_order_evidence WHERE work_order_id IN (${Prisma.join(linkedWorkOrderIds)})`;
+        await tx.$executeRaw`DELETE FROM aquaflow.work_order_updates WHERE work_order_id IN (${Prisma.join(linkedWorkOrderIds)})`;
+        await tx.$executeRaw`DELETE FROM aquaflow.work_order_assignments WHERE work_order_id IN (${Prisma.join(linkedWorkOrderIds)})`;
+        await tx.$executeRaw`UPDATE aquaflow.meter_alerts SET work_order_id = NULL WHERE work_order_id IN (${Prisma.join(linkedWorkOrderIds)})`;
+        await tx.$executeRaw`DELETE FROM aquaflow.work_orders WHERE work_order_id IN (${Prisma.join(linkedWorkOrderIds)})`;
+      }
       await tx.notification.updateMany({
         where: { customerId, notificationType: "NEW_CUSTOMER_WELCOME" },
         data: { customerId: null, accountId: null },
@@ -386,7 +446,7 @@ customersRouter.post("/:id/clear-mistake", systemAdminAccess, async (req, res, n
     });
 
     res.json({
-      message: `${customer.customerNumber} and ${customer.accounts.length} unused ${customer.accounts.length === 1 ? "account" : "accounts"} cleared. Audit reference ${result}.`,
+      message: `${customer.customerNumber}, ${customer.accounts.length} unused ${customer.accounts.length === 1 ? "account" : "accounts"}${linkedConnections.length ? `, and ${linkedConnections.length} mistaken connection ${linkedConnections.length === 1 ? "workflow" : "workflows"}` : ""} cleared. Audit reference ${result}.`,
       clearanceId: result,
     });
   } catch (error) {
