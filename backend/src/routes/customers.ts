@@ -298,7 +298,7 @@ customersRouter.post("/:id/clear-mistake", systemAdminAccess, async (req, res, n
         EXISTS (SELECT 1 FROM aquaflow.bills WHERE account_id IN (${Prisma.join(accountIds)})) OR
         EXISTS (SELECT 1 FROM aquaflow.payments WHERE account_id IN (${Prisma.join(accountIds)})) OR
         EXISTS (SELECT 1 FROM aquaflow.receipts WHERE account_id IN (${Prisma.join(accountIds)})) OR
-        EXISTS (SELECT 1 FROM aquaflow.suspense_payments WHERE account_id IN (${Prisma.join(accountIds)})) OR
+        EXISTS (SELECT 1 FROM aquaflow.suspense_payments WHERE resolved_account_id IN (${Prisma.join(accountIds)})) OR
         EXISTS (SELECT 1 FROM aquaflow.mpesa_stk_requests WHERE account_id IN (${Prisma.join(accountIds)})) OR
         EXISTS (SELECT 1 FROM aquaflow.payment_plans WHERE account_id IN (${Prisma.join(accountIds)})) OR
         EXISTS (SELECT 1 FROM aquaflow.promises_to_pay WHERE account_id IN (${Prisma.join(accountIds)})) OR
