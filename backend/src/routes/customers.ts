@@ -288,40 +288,61 @@ customersRouter.post("/:id/clear-mistake", systemAdminAccess, async (req, res, n
 
     const accountIds = customer.accounts.map((account) => account.accountId);
     const propertyIds = Array.from(new Set(customer.accounts.map((account) => account.propertyId)));
-    const [activity] = await prisma.$queryRaw<Array<{ hasOperationalActivity: boolean }>>`
-      SELECT (
-        EXISTS (SELECT 1 FROM aquaflow.users WHERE customer_id = ${customerId}) OR
-        EXISTS (SELECT 1 FROM aquaflow.customer_account_access WHERE account_id IN (${Prisma.join(accountIds)})) OR
-        EXISTS (SELECT 1 FROM aquaflow.meter_assignments WHERE account_id IN (${Prisma.join(accountIds)})) OR
-        EXISTS (SELECT 1 FROM aquaflow.meter_replacements WHERE account_id IN (${Prisma.join(accountIds)})) OR
-        EXISTS (SELECT 1 FROM aquaflow.meter_readings WHERE account_id IN (${Prisma.join(accountIds)})) OR
-        EXISTS (SELECT 1 FROM aquaflow.bills WHERE account_id IN (${Prisma.join(accountIds)})) OR
-        EXISTS (SELECT 1 FROM aquaflow.payments WHERE account_id IN (${Prisma.join(accountIds)})) OR
-        EXISTS (SELECT 1 FROM aquaflow.receipts WHERE account_id IN (${Prisma.join(accountIds)})) OR
-        EXISTS (SELECT 1 FROM aquaflow.suspense_payments WHERE resolved_account_id IN (${Prisma.join(accountIds)})) OR
-        EXISTS (SELECT 1 FROM aquaflow.mpesa_stk_requests WHERE account_id IN (${Prisma.join(accountIds)})) OR
-        EXISTS (SELECT 1 FROM aquaflow.payment_plans WHERE account_id IN (${Prisma.join(accountIds)})) OR
-        EXISTS (SELECT 1 FROM aquaflow.promises_to_pay WHERE account_id IN (${Prisma.join(accountIds)})) OR
-        EXISTS (SELECT 1 FROM aquaflow.debt_notices WHERE account_id IN (${Prisma.join(accountIds)})) OR
-        EXISTS (SELECT 1 FROM aquaflow.disconnection_list_items WHERE account_id IN (${Prisma.join(accountIds)})) OR
-        EXISTS (SELECT 1 FROM aquaflow.debt_write_offs WHERE account_id IN (${Prisma.join(accountIds)})) OR
-        EXISTS (SELECT 1 FROM aquaflow.arrears_actions WHERE account_id IN (${Prisma.join(accountIds)})) OR
-        EXISTS (SELECT 1 FROM aquaflow.account_balance_reconciliations WHERE account_id IN (${Prisma.join(accountIds)})) OR
-        EXISTS (SELECT 1 FROM aquaflow.account_adjustments WHERE account_id IN (${Prisma.join(accountIds)})) OR
-        EXISTS (SELECT 1 FROM aquaflow.manual_invoices WHERE account_id IN (${Prisma.join(accountIds)})) OR
-        EXISTS (SELECT 1 FROM aquaflow.service_requests WHERE customer_id = ${customerId} OR account_id IN (${Prisma.join(accountIds)})) OR
-        EXISTS (SELECT 1 FROM aquaflow.new_connection_applications WHERE customer_id = ${customerId}) OR
-        EXISTS (SELECT 1 FROM aquaflow.reconnection_requests WHERE customer_id = ${customerId}) OR
-        EXISTS (SELECT 1 FROM aquaflow.work_orders WHERE property_id IN (${Prisma.join(propertyIds)})) OR
+    const [activity] = await prisma.$queryRaw<Array<{
+      hasLogin: boolean;
+      hasMeterHistory: boolean;
+      hasBillingHistory: boolean;
+      hasCustomerWorkflow: boolean;
+      hasNotificationHistory: boolean;
+    }>>`
+      SELECT
+        (
+          EXISTS (SELECT 1 FROM aquaflow.users WHERE customer_id = ${customerId}) OR
+          EXISTS (SELECT 1 FROM aquaflow.customer_account_access WHERE account_id IN (${Prisma.join(accountIds)}))
+        ) AS "hasLogin",
+        (
+          EXISTS (SELECT 1 FROM aquaflow.meter_assignments WHERE account_id IN (${Prisma.join(accountIds)})) OR
+          EXISTS (SELECT 1 FROM aquaflow.meter_replacements WHERE account_id IN (${Prisma.join(accountIds)})) OR
+          EXISTS (SELECT 1 FROM aquaflow.meter_readings WHERE account_id IN (${Prisma.join(accountIds)}))
+        ) AS "hasMeterHistory",
+        (
+          EXISTS (SELECT 1 FROM aquaflow.bills WHERE account_id IN (${Prisma.join(accountIds)})) OR
+          EXISTS (SELECT 1 FROM aquaflow.payments WHERE account_id IN (${Prisma.join(accountIds)})) OR
+          EXISTS (SELECT 1 FROM aquaflow.receipts WHERE account_id IN (${Prisma.join(accountIds)})) OR
+          EXISTS (SELECT 1 FROM aquaflow.suspense_payments WHERE resolved_account_id IN (${Prisma.join(accountIds)})) OR
+          EXISTS (SELECT 1 FROM aquaflow.mpesa_stk_requests WHERE account_id IN (${Prisma.join(accountIds)})) OR
+          EXISTS (SELECT 1 FROM aquaflow.payment_plans WHERE account_id IN (${Prisma.join(accountIds)})) OR
+          EXISTS (SELECT 1 FROM aquaflow.promises_to_pay WHERE account_id IN (${Prisma.join(accountIds)})) OR
+          EXISTS (SELECT 1 FROM aquaflow.debt_notices WHERE account_id IN (${Prisma.join(accountIds)})) OR
+          EXISTS (SELECT 1 FROM aquaflow.disconnection_list_items WHERE account_id IN (${Prisma.join(accountIds)})) OR
+          EXISTS (SELECT 1 FROM aquaflow.debt_write_offs WHERE account_id IN (${Prisma.join(accountIds)})) OR
+          EXISTS (SELECT 1 FROM aquaflow.arrears_actions WHERE account_id IN (${Prisma.join(accountIds)})) OR
+          EXISTS (SELECT 1 FROM aquaflow.account_balance_reconciliations WHERE account_id IN (${Prisma.join(accountIds)})) OR
+          EXISTS (SELECT 1 FROM aquaflow.account_adjustments WHERE account_id IN (${Prisma.join(accountIds)})) OR
+          EXISTS (SELECT 1 FROM aquaflow.manual_invoices WHERE account_id IN (${Prisma.join(accountIds)}))
+        ) AS "hasBillingHistory",
+        (
+          EXISTS (SELECT 1 FROM aquaflow.service_requests WHERE customer_id = ${customerId} OR account_id IN (${Prisma.join(accountIds)})) OR
+          EXISTS (SELECT 1 FROM aquaflow.new_connection_applications WHERE customer_id = ${customerId}) OR
+          EXISTS (SELECT 1 FROM aquaflow.reconnection_requests WHERE customer_id = ${customerId}) OR
+          EXISTS (SELECT 1 FROM aquaflow.work_orders WHERE property_id IN (${Prisma.join(propertyIds)}))
+        ) AS "hasCustomerWorkflow",
         EXISTS (
           SELECT 1 FROM aquaflow.notifications
           WHERE (customer_id = ${customerId} OR account_id IN (${Prisma.join(accountIds)}))
             AND notification_type <> 'NEW_CUSTOMER_WELCOME'
-        )
-      ) AS "hasOperationalActivity"`;
-    if (activity?.hasOperationalActivity) {
+        ) AS "hasNotificationHistory"`;
+    const blockers = [
+      activity?.hasLogin && "a customer portal login",
+      activity?.hasMeterHistory && "meter or reading history",
+      activity?.hasBillingHistory && "billing, payment, or debt history",
+      activity?.hasCustomerWorkflow && "a connection, service request, reconnection, or work order",
+      activity?.hasNotificationHistory && "non-welcome notification history",
+    ].filter((blocker): blocker is string => Boolean(blocker));
+    if (blockers.length) {
       return res.status(409).json({
-        error: "This account has a login, meter, bill, payment, request, notification, or other operational history and cannot be cleared",
+        error: `This account cannot be cleared because it has ${blockers.join(", ")}`,
+        blockers,
       });
     }
 
