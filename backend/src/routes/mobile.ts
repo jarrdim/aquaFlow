@@ -301,6 +301,7 @@ mobileRouter.post("/customer/pay", requireRole("CUSTOMER"), async (req, res, nex
   const parsed = z.object({
     accountId: z.coerce.bigint().positive(),
     amount: z.coerce.number().positive().max(250_000),
+    phoneNumber: z.string().trim().max(20).optional().nullable(),
   }).safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({ error: parsed.error.flatten() });
@@ -334,7 +335,8 @@ mobileRouter.post("/customer/pay", requireRole("CUSTOMER"), async (req, res, nex
 
     const row = await initiateMpesaStk({
       account,
-      phoneNumber: account.customer.phoneNumber,
+      // The typed M-Pesa number is used for this payment only; the profile phone is untouched.
+      phoneNumber: parsed.data.phoneNumber || account.customer.phoneNumber,
       amount: parsed.data.amount,
       // Customer identities are not User rows, so this nullable staff-audit FK
       // must remain null. Ownership is enforced through account.customerId.
