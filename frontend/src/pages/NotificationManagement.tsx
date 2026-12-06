@@ -643,6 +643,8 @@ function MobileAppLaunchCampaign({ modeSwitch }: { modeSwitch: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [sendingTargetCount, setSendingTargetCount] = useState(0);
+  const [sendingProcessedCount, setSendingProcessedCount] = useState(0);
+  const [sendingPhase, setSendingPhase] = useState("Preparing first batch…");
   const [sendingElapsedSeconds, setSendingElapsedSeconds] = useState(0);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
@@ -704,14 +706,64 @@ function MobileAppLaunchCampaign({ modeSwitch }: { modeSwitch: ReactNode }) {
     );
     if (!confirmed) return;
     setSendingTargetCount(eligible);
+    setSendingProcessedCount(0);
+    setSendingPhase("Preparing first batch…");
     setBusy(true); setError(""); setSuccess("");
+    let completedCount = 0;
     try {
-      const result = await api.prepareMobileAppLaunch({ selectionMode, customerIds: selectedCustomerIds });
-      setSuccess(`${Number(result.created).toLocaleString()} customer login(s) prepared; ${Number(result.sent).toLocaleString()} SMS message(s) accepted by the active provider.${Number(result.deliveryFailed) ? ` ${Number(result.deliveryFailed).toLocaleString()} delivery attempt(s) need attention in the delivery queue.` : ""}${Number(result.failed) ? ` ${Number(result.failed).toLocaleString()} customer login(s) could not be prepared.` : ""}`);
+      let totalCreated = 0;
+      let totalSent = 0;
+      let totalDeliveryFailed = 0;
+      let totalPreparationFailed = 0;
+      let totalSkipped = 0;
+      const issueReasons: string[] = [];
+      const collect = (result: Row) => {
+        totalCreated += Number(result.created ?? 0);
+        totalSent += Number(result.sent ?? 0);
+        totalDeliveryFailed += Number(result.deliveryFailed ?? 0);
+        totalPreparationFailed += Number(result.failed ?? 0);
+        totalSkipped += Number(result.skippedAlreadyPrepared ?? 0);
+        for (const failure of [...(result.failures ?? []), ...(result.deliveryErrors ?? [])]) {
+          const reason = String(failure.reason ?? "Unknown processing error");
+          if (!issueReasons.includes(reason)) issueReasons.push(reason);
+        }
+      };
+
+      if (selectionMode === "SELECTED") {
+        const batchSize = 25;
+        for (let offset = 0; offset < selectedCustomerIds.length; offset += batchSize) {
+          const customerIds = selectedCustomerIds.slice(offset, offset + batchSize);
+          setSendingPhase(`Processing batch ${Math.floor(offset / batchSize) + 1} of ${Math.ceil(selectedCustomerIds.length / batchSize)}…`);
+          const result = await api.prepareMobileAppLaunch({ selectionMode: "SELECTED", customerIds, batchSize });
+          collect(result);
+          completedCount = Math.min(selectedCustomerIds.length, offset + customerIds.length);
+          setSendingProcessedCount(completedCount);
+        }
+      } else {
+        let remaining = eligible;
+        let batchNumber = 1;
+        while (remaining > 0) {
+          setSendingPhase(`Processing batch ${batchNumber} · ${remaining.toLocaleString()} customers remaining…`);
+          const result = await api.prepareMobileAppLaunch({ selectionMode: "ALL", customerIds: [], batchSize: 25 });
+          collect(result);
+          const nextRemaining = Number(result.remainingEligible ?? 0);
+          const completed = Math.max(0, remaining - nextRemaining);
+          if (!completed && !Number(result.created ?? 0)) {
+            throw new Error(issueReasons[0] || "The next batch could not be prepared. Check the reported customer or provider error.");
+          }
+          remaining = nextRemaining;
+          completedCount = Math.max(0, eligible - remaining);
+          setSendingProcessedCount(completedCount);
+          batchNumber += 1;
+        }
+      }
+
+      setSuccess(`${totalCreated.toLocaleString()} customer login(s) prepared; ${totalSent.toLocaleString()} SMS message(s) accepted by the active provider.${totalSkipped ? ` ${totalSkipped.toLocaleString()} already queued customer(s) were safely skipped.` : ""}${totalDeliveryFailed ? ` ${totalDeliveryFailed.toLocaleString()} delivery attempt(s) need attention in the delivery queue.` : ""}${totalPreparationFailed ? ` ${totalPreparationFailed.toLocaleString()} customer login(s) could not be prepared.` : ""}`);
+      if (issueReasons.length) setError(`Processing details: ${issueReasons.slice(0, 3).join(" · ")}`);
       setSelectedCustomerIds([]);
       loadAudience();
     } catch (e) {
-      setError(errorText(e));
+      setError(`Processing stopped after ${completedCount.toLocaleString()} of ${eligible.toLocaleString()} customers. Messages already shown in the queue are safe and will not be duplicated when you retry. ${errorText(e)}`);
     } finally {
       setBusy(false);
     }
@@ -723,6 +775,14 @@ function MobileAppLaunchCampaign({ modeSwitch }: { modeSwitch: ReactNode }) {
   const previewCustomer = ((audience?.eligibleCustomers ?? []) as Row[]).find((customer) =>
     selectedCustomerIds.includes(String(customer.customerId)),
   );
+  const previewMessage = previewCustomer
+    ? String(audience?.template ?? "")
+        .replace("[Username]", String(previewCustomer.usernamePreview ?? ""))
+        .replace("[Password]", String(previewCustomer.passwordPreview ?? ""))
+    : "";
+  const sendingProgressPercent = sendingTargetCount
+    ? Math.min(100, Math.round((sendingProcessedCount / sendingTargetCount) * 100))
+    : 0;
 
   return <Page
     title="Mobile app launch credentials"
@@ -735,9 +795,9 @@ function MobileAppLaunchCampaign({ modeSwitch }: { modeSwitch: ReactNode }) {
           <svg className="h-9 w-9 animate-spin text-emerald-600" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle className="opacity-25" cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="3"/><path className="opacity-90" d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="3" strokeLinecap="round"/></svg>
         </div>
         <h2 className="mt-4 text-xl font-extrabold text-slate-900">Sending login SMS messages</h2>
-        <p className="mt-2 text-sm text-slate-600">Generating credentials and processing <strong>{sendingTargetCount.toLocaleString()}</strong> customer{sendingTargetCount === 1 ? "" : "s"} through the active SMS provider.</p>
-        <div className="mt-5 h-2 overflow-hidden rounded-full bg-slate-100"><div className="h-full w-2/3 animate-pulse rounded-full bg-gradient-to-r from-emerald-400 via-emerald-600 to-cyan-500" /></div>
-        <div className="mt-3 flex items-center justify-between text-xs font-semibold text-slate-500"><span>In progress…</span><span>Elapsed: {sendingElapsedSeconds}s</span></div>
+        <p className="mt-2 text-sm text-slate-600">{sendingPhase}</p>
+        <div className="mt-5 h-2 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-cyan-500 transition-all duration-500" style={{ width: `${sendingProgressPercent}%` }} /></div>
+        <div className="mt-3 flex items-center justify-between text-xs font-semibold text-slate-500"><span>{sendingProcessedCount.toLocaleString()} / {sendingTargetCount.toLocaleString()} customers · {sendingProgressPercent}%</span><span>Elapsed: {sendingElapsedSeconds}s</span></div>
         <p className="mt-4 rounded-lg bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">Please keep this page open. The result will appear automatically when processing finishes.</p>
       </div>
     </div>}
@@ -792,7 +852,7 @@ function MobileAppLaunchCampaign({ modeSwitch }: { modeSwitch: ReactNode }) {
     <div className="mt-4 grid gap-3 lg:grid-cols-3">
       <details className="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm"><summary className="cursor-pointer text-sm font-bold text-slate-800">SMS template <span className="font-normal text-slate-500">({smsSegments} segments)</span></summary><pre className="mt-3 max-h-72 overflow-auto whitespace-pre-wrap rounded-lg bg-slate-50 p-3 text-xs leading-5 text-slate-700">{loading ? "Loading template..." : audience?.template}</pre><p className="mt-2 text-xs text-slate-500">{templateLength.toLocaleString()} characters before credentials.</p></details>
       <details className="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm"><summary className="cursor-pointer text-sm font-bold text-slate-800">Password and account rules</summary><div className="mt-3 space-y-2 text-xs leading-5 text-slate-600"><p><strong>Password:</strong> {audience?.passwordRule || "Surname + account number with leading zeros removed."}</p><p><strong>Username:</strong> Exact shortened username with collision fallback.</p><p><strong>Multiple accounts:</strong> The primary account creates the password; every account stays linked.</p></div></details>
-      <details className="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm"><summary className="cursor-pointer text-sm font-bold text-slate-800">Selected customer SMS preview</summary>{previewCustomer ? <><p className="mt-2 text-xs font-semibold text-emerald-700">{previewCustomer.customerName} · A/C {previewCustomer.accountNumber}</p><pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap rounded-lg bg-slate-900 p-3 text-xs leading-5 text-slate-100">{previewCustomer.messagePreview}</pre></> : <p className="mt-3 text-xs text-slate-500">Select a customer to see their actual generated username and password.</p>}</details>
+      <details className="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm"><summary className="cursor-pointer text-sm font-bold text-slate-800">Selected customer SMS preview</summary>{previewCustomer ? <><p className="mt-2 text-xs font-semibold text-emerald-700">{previewCustomer.customerName} · A/C {previewCustomer.accountNumber}</p><pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap rounded-lg bg-slate-900 p-3 text-xs leading-5 text-slate-100">{previewMessage}</pre></> : <p className="mt-3 text-xs text-slate-500">Select a customer to see their actual generated username and password.</p>}</details>
     </div>
   </Page>;
 }

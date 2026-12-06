@@ -900,10 +900,11 @@ export const api = {
       body: JSON.stringify(data),
     }),
   mobileAppLaunchAudience: () => request("/notifications/mobile-app-launch/audience"),
-  prepareMobileAppLaunch: (data: { selectionMode: "SELECTED" | "ALL"; customerIds: string[] }) =>
+  prepareMobileAppLaunch: (data: { selectionMode: "SELECTED" | "ALL"; customerIds: string[]; batchSize?: number }) =>
     request("/notifications/mobile-app-launch/prepare", {
       method: "POST",
       body: JSON.stringify({ confirmation: "GENERATE AND QUEUE", ...data }),
+      timeoutMs: 120_000,
     }),
   listNotifications: (filters: Record<string, string> = {}) => {
     const query = new URLSearchParams(

@@ -1551,7 +1551,6 @@ notificationsRouter.get("/mobile-app-launch/audience", portalCampaignManagers, a
           accountNumber,
           passwordPreview,
           usernamePreview,
-          messagePreview: renderMobileAppLaunchSms(usernamePreview, passwordPreview),
         });
       }
     }
@@ -1571,6 +1570,7 @@ notificationsRouter.post("/mobile-app-launch/prepare", portalCampaignManagers, a
     confirmation: z.literal("GENERATE AND QUEUE"),
     selectionMode: z.enum(["SELECTED", "ALL"]).default("SELECTED"),
     customerIds: z.array(id).max(100).default([]),
+    batchSize: z.coerce.number().int().min(1).max(25).default(25),
   }).superRefine((value, context) => {
     if (value.selectionMode === "SELECTED" && !value.customerIds.length) {
       context.addIssue({ code: z.ZodIssueCode.custom, path: ["customerIds"], message: "Select at least one customer" });
@@ -1586,15 +1586,26 @@ notificationsRouter.post("/mobile-app-launch/prepare", portalCampaignManagers, a
     });
     const allEligible = customers.filter((customer) => !mobileAppCampaignExclusion(customer));
     const selectedIds = new Set(parsed.data.customerIds.map(String));
-    const eligible = parsed.data.selectionMode === "ALL"
+    const selectedCustomers = customers.filter((customer) => selectedIds.has(customer.customerId.toString()));
+    const skippedAlreadyPrepared = parsed.data.selectionMode === "SELECTED"
+      ? selectedCustomers.filter((customer) => customer.notifications.length > 0).length
+      : 0;
+    const eligible = (parsed.data.selectionMode === "ALL"
       ? allEligible
-      : allEligible.filter((customer) => selectedIds.has(customer.customerId.toString()));
-    if (parsed.data.selectionMode === "SELECTED" && eligible.length !== selectedIds.size) {
-      return res.status(409).json({ error: "One or more selected customers are no longer eligible. Refresh the customer list and try again." });
-    }
-    if (!eligible.length) {
-      return res.status(409).json({ error: "No eligible customers remain for this mobile app launch campaign" });
-    }
+      : selectedCustomers.filter((customer) => !mobileAppCampaignExclusion(customer)))
+      .slice(0, parsed.data.batchSize);
+    if (!eligible.length) return res.json({
+      eligible: 0,
+      created: 0,
+      failed: 0,
+      failures: [],
+      sent: 0,
+      deliveryFailed: 0,
+      deliveryErrors: [],
+      skippedAlreadyPrepared,
+      remainingEligible: parsed.data.selectionMode === "ALL" ? allEligible.length : 0,
+      queued: false,
+    });
 
     let created = 0;
     const createdIds: bigint[] = [];
@@ -1687,14 +1698,22 @@ notificationsRouter.post("/mobile-app-launch/prepare", portalCampaignManagers, a
       }
     }
 
-    if (!created) {
-      return res.status(409).json({ error: "No customer credentials were prepared", failures: failures.slice(0, 25) });
-    }
     const processed: any[] = [];
+    const deliveryErrors: Array<{ notificationId: string; reason: string }> = [];
     const concurrency = 10;
     for (let offset = 0; offset < createdIds.length; offset += concurrency) {
       processed.push(...(await Promise.all(
-        createdIds.slice(offset, offset + concurrency).map((notificationId) => processOne(notificationId)),
+        createdIds.slice(offset, offset + concurrency).map(async (notificationId) => {
+          try {
+            return await processOne(notificationId);
+          } catch (error) {
+            deliveryErrors.push({
+              notificationId: notificationId.toString(),
+              reason: error instanceof Error ? error.message : "SMS delivery processing failed",
+            });
+            return null;
+          }
+        }),
       )));
     }
     const sent = processed.filter((notification) =>
@@ -1703,6 +1722,14 @@ notificationsRouter.post("/mobile-app-launch/prepare", portalCampaignManagers, a
     const deliveryFailed = processed.filter((notification) =>
       !notification || !["SENT", "DELIVERED"].includes(notification.deliveryStatus),
     ).length;
+    for (const notification of processed) {
+      if (notification && !["SENT", "DELIVERED"].includes(notification.deliveryStatus)) {
+        deliveryErrors.push({
+          notificationId: notification.notificationId.toString(),
+          reason: notification.failureReason || `Delivery status is ${notification.deliveryStatus}`,
+        });
+      }
+    }
 
     res.status(201).json({
       eligible: eligible.length,
@@ -1711,10 +1738,19 @@ notificationsRouter.post("/mobile-app-launch/prepare", portalCampaignManagers, a
       failures: failures.slice(0, 25),
       sent,
       deliveryFailed,
+      deliveryErrors: deliveryErrors.slice(0, 25),
+      skippedAlreadyPrepared,
+      remainingEligible: parsed.data.selectionMode === "ALL"
+        ? Math.max(0, allEligible.length - created)
+        : 0,
       queued: deliveryFailed > 0,
     });
   } catch (error) {
-    next(error);
+    console.error("Mobile app launch batch failed", error);
+    res.status(500).json({
+      error: error instanceof Error ? `Mobile app launch batch failed: ${error.message}` : "Mobile app launch batch failed",
+      code: "MOBILE_APP_LAUNCH_BATCH_FAILED",
+    });
   }
 });
 
