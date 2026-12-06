@@ -642,6 +642,8 @@ function MobileAppLaunchCampaign({ modeSwitch }: { modeSwitch: ReactNode }) {
   const [customerSearch, setCustomerSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [sendingTargetCount, setSendingTargetCount] = useState(0);
+  const [sendingElapsedSeconds, setSendingElapsedSeconds] = useState(0);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
 
@@ -654,6 +656,18 @@ function MobileAppLaunchCampaign({ modeSwitch }: { modeSwitch: ReactNode }) {
   };
 
   useEffect(loadAudience, []);
+
+  useEffect(() => {
+    if (!busy) {
+      setSendingElapsedSeconds(0);
+      return;
+    }
+    const startedAt = Date.now();
+    const timer = window.setInterval(() => {
+      setSendingElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [busy]);
 
   const matchingCustomers = useMemo(() => {
     const search = customerSearch.trim().toLowerCase();
@@ -689,6 +703,7 @@ function MobileAppLaunchCampaign({ modeSwitch }: { modeSwitch: ReactNode }) {
       `Generate new portal passwords and send a personalized SMS to ${eligible.toLocaleString()} ${scopeLabel} now? This is approximately ${(eligible * smsSegments).toLocaleString()} SMS segments. Existing portal passwords for these customers will stop working immediately.`,
     );
     if (!confirmed) return;
+    setSendingTargetCount(eligible);
     setBusy(true); setError(""); setSuccess("");
     try {
       const result = await api.prepareMobileAppLaunch({ selectionMode, customerIds: selectedCustomerIds });
@@ -714,6 +729,18 @@ function MobileAppLaunchCampaign({ modeSwitch }: { modeSwitch: ReactNode }) {
     subtitle="Select recipients, review readiness and send personalized login SMS messages"
     actions={<>{modeSwitch}<DeliveryQueueLink className="rounded-lg bg-aqua-700 px-4 py-2 text-sm font-semibold text-white hover:bg-aqua-600" /></>}
   >
+    {busy && <div className="fixed inset-0 z-[100] grid place-items-center bg-slate-950/40 p-4 backdrop-blur-sm" role="status" aria-live="polite" aria-label="Sending customer login SMS messages">
+      <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-2xl">
+        <div className="mx-auto grid h-16 w-16 place-items-center rounded-full bg-emerald-50">
+          <svg className="h-9 w-9 animate-spin text-emerald-600" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle className="opacity-25" cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="3"/><path className="opacity-90" d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="3" strokeLinecap="round"/></svg>
+        </div>
+        <h2 className="mt-4 text-xl font-extrabold text-slate-900">Sending login SMS messages</h2>
+        <p className="mt-2 text-sm text-slate-600">Generating credentials and processing <strong>{sendingTargetCount.toLocaleString()}</strong> customer{sendingTargetCount === 1 ? "" : "s"} through the active SMS provider.</p>
+        <div className="mt-5 h-2 overflow-hidden rounded-full bg-slate-100"><div className="h-full w-2/3 animate-pulse rounded-full bg-gradient-to-r from-emerald-400 via-emerald-600 to-cyan-500" /></div>
+        <div className="mt-3 flex items-center justify-between text-xs font-semibold text-slate-500"><span>In progress…</span><span>Elapsed: {sendingElapsedSeconds}s</span></div>
+        <p className="mt-4 rounded-lg bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">Please keep this page open. The result will appear automatically when processing finishes.</p>
+      </div>
+    </div>}
     <Notice error={error} success={success} />
     <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_400px]">
       <div>
