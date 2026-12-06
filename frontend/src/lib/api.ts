@@ -899,6 +899,12 @@ export const api = {
       method: "POST",
       body: JSON.stringify(data),
     }),
+  mobileAppLaunchAudience: () => request("/notifications/mobile-app-launch/audience"),
+  prepareMobileAppLaunch: (data: { selectionMode: "SELECTED" | "ALL"; customerIds: string[] }) =>
+    request("/notifications/mobile-app-launch/prepare", {
+      method: "POST",
+      body: JSON.stringify({ confirmation: "GENERATE AND QUEUE", ...data }),
+    }),
   listNotifications: (filters: Record<string, string> = {}) => {
     const query = new URLSearchParams(
       Object.entries(filters).filter(([, value]) => value),

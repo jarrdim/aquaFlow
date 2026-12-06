@@ -131,7 +131,10 @@ async function customerReadingContext(req: Request, accountId: bigint) {
         },
       },
     }),
-    prisma.readingCycle.findFirst({ where: { status: "OPEN" }, orderBy: { startDate: "desc" } }),
+    prisma.readingCycle.findFirst({
+      where: { status: "OPEN" },
+      orderBy: [{ startDate: "desc" }, { readingCycleId: "desc" }],
+    }),
   ]);
   if (!account) throw Object.assign(new Error("Customer account not found"), { status: 404 });
   const assignment = account.meterAssignments[0];
@@ -139,11 +142,29 @@ async function customerReadingContext(req: Request, accountId: bigint) {
   if (!meter) {
     return { account, assignment: null, meter: null, cycle, activeReading: null, history: [], previousReading: null };
   }
+  let coverageCycleIds = cycle ? [cycle.readingCycleId] : [];
+  if (cycle?.billingPeriodGroupId) {
+    const groupCycles = await prisma.readingCycle.findMany({
+      where: {
+        billingPeriodGroupId: cycle.billingPeriodGroupId,
+        NOT: { cycleCode: { startsWith: "MR-BASE-" } },
+      },
+      select: { readingCycleId: true },
+    });
+    coverageCycleIds = groupCycles.map((groupCycle) => groupCycle.readingCycleId);
+  }
   const [activeReading, history, latestApproved] = await Promise.all([
     cycle ? prisma.meterReading.findFirst({
-      where: { meterId: meter.meterId, readingCycleId: cycle.readingCycleId, approvalStatus: { not: "REJECTED" } },
-      include: { fieldOfficer: true, evidence: true, events: true, bills: { select: { billId: true, billNumber: true, status: true } } },
-      orderBy: { createdAt: "desc" },
+      where: {
+        readingCycleId: { in: coverageCycleIds },
+        approvalStatus: { not: "REJECTED" },
+        OR: [
+          { accountId: account.accountId },
+          { meterId: meter.meterId },
+        ],
+      },
+      include: { cycle: true, fieldOfficer: true, evidence: true, events: true, bills: { select: { billId: true, billNumber: true, status: true } } },
+      orderBy: [{ readingDate: "desc" }, { readingId: "desc" }],
     }) : null,
     prisma.meterReading.findMany({
       where: { meterId: meter.meterId },
@@ -188,7 +209,7 @@ mobileRouter.get("/customer/meter-readings", requireRole("CUSTOMER"), async (req
       canAttachEvidence: state === "STAFF_READING_PENDING" && !customerEvidenceSubmitted,
       activeReading: active ? {
         readingId: active.readingId,
-        cycleName: context.cycle?.cycleName ?? context.cycle?.cycleCode ?? "Current reading",
+        cycleName: active.cycle?.cycleName ?? active.cycle?.cycleCode ?? context.cycle?.cycleName ?? context.cycle?.cycleCode ?? "Current reading",
         readingDate: active.readingDate,
         currentReading: Number(active.currentReading),
         previousReading: Number(active.previousReading),

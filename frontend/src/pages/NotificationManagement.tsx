@@ -591,7 +591,7 @@ function NotificationTable({
 }
 
 export function NotificationSend() {
-  const [mode, setMode] = useState<"SINGLE" | "BULK" | "BROADCAST">("BULK");
+  const [mode, setMode] = useState<"SINGLE" | "BULK" | "BROADCAST" | "APP_LAUNCH">("BULK");
   const modeSwitch = (
     <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-sm">
       <button
@@ -615,6 +615,13 @@ export function NotificationSend() {
       >
         General SMS broadcast
       </button>
+      <button
+        type="button"
+        className={`rounded-lg px-4 py-2 text-sm font-semibold ${mode === "APP_LAUNCH" ? "bg-aqua-700 text-white shadow-sm" : "text-slate-600 hover:bg-slate-50"}`}
+        onClick={() => setMode("APP_LAUNCH")}
+      >
+        Mobile app credentials
+      </button>
     </div>
   );
   return (
@@ -622,8 +629,145 @@ export function NotificationSend() {
       ? <NotificationSendLegacy modeSwitch={modeSwitch} />
       : mode === "BULK"
         ? <BulkNotificationSend modeSwitch={modeSwitch} />
-        : <GeneralSmsBroadcast modeSwitch={modeSwitch} />
+        : mode === "BROADCAST"
+          ? <GeneralSmsBroadcast modeSwitch={modeSwitch} />
+          : <MobileAppLaunchCampaign modeSwitch={modeSwitch} />
   );
+}
+
+function MobileAppLaunchCampaign({ modeSwitch }: { modeSwitch: ReactNode }) {
+  const [audience, setAudience] = useState<Row | null>(null);
+  const [selectionMode, setSelectionMode] = useState<"SELECTED" | "ALL">("SELECTED");
+  const [selectedCustomerIds, setSelectedCustomerIds] = useState<string[]>([]);
+  const [customerSearch, setCustomerSearch] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
+
+  const loadAudience = () => {
+    setLoading(true);
+    api.mobileAppLaunchAudience()
+      .then(setAudience)
+      .catch((e) => setError(errorText(e)))
+      .finally(() => setLoading(false));
+  };
+
+  useEffect(loadAudience, []);
+
+  const matchingCustomers = useMemo(() => {
+    const search = customerSearch.trim().toLowerCase();
+    const customers = (audience?.eligibleCustomers ?? []) as Row[];
+    if (!search) return customers;
+    return customers.filter((customer) =>
+      [customer.customerNumber, customer.customerName, customer.phoneNumber, customer.accountNumber]
+        .some((value) => String(value ?? "").toLowerCase().includes(search)),
+    );
+  }, [audience, customerSearch]);
+
+  function toggleCustomer(customerId: string) {
+    setSelectedCustomerIds((current) => {
+      if (current.includes(customerId)) return current.filter((id) => id !== customerId);
+      if (current.length >= 100) {
+        setError("A test batch can contain at most 100 selected customers.");
+        return current;
+      }
+      return [...current, customerId];
+    });
+  }
+
+  async function prepareCampaign() {
+    const eligible = selectionMode === "ALL"
+      ? Number(audience?.eligible ?? 0)
+      : selectedCustomerIds.length;
+    if (!eligible) {
+      setError("Select at least one customer for the test, or choose all eligible customers.");
+      return;
+    }
+    const scopeLabel = selectionMode === "ALL" ? "all eligible customers" : "the selected test customers";
+    const confirmed = window.confirm(
+      `Generate new portal passwords and send a personalized SMS to ${eligible.toLocaleString()} ${scopeLabel} now? This is approximately ${(eligible * smsSegments).toLocaleString()} SMS segments. Existing portal passwords for these customers will stop working immediately.`,
+    );
+    if (!confirmed) return;
+    setBusy(true); setError(""); setSuccess("");
+    try {
+      const result = await api.prepareMobileAppLaunch({ selectionMode, customerIds: selectedCustomerIds });
+      setSuccess(`${Number(result.created).toLocaleString()} customer login(s) prepared; ${Number(result.sent).toLocaleString()} SMS message(s) accepted by the active provider.${Number(result.deliveryFailed) ? ` ${Number(result.deliveryFailed).toLocaleString()} delivery attempt(s) need attention in the delivery queue.` : ""}${Number(result.failed) ? ` ${Number(result.failed).toLocaleString()} customer login(s) could not be prepared.` : ""}`);
+      setSelectedCustomerIds([]);
+      loadAudience();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const count = (key: string) => Number(audience?.[key] ?? 0).toLocaleString();
+  const templateLength = String(audience?.template ?? "").length;
+  const smsSegments = templateLength ? Math.max(1, Math.ceil(templateLength / (/[^\x00-\x7F]/.test(String(audience?.template)) ? 70 : 160))) : 0;
+  const previewCustomer = ((audience?.eligibleCustomers ?? []) as Row[]).find((customer) =>
+    selectedCustomerIds.includes(String(customer.customerId)),
+  );
+
+  return <Page
+    title="Mobile app launch credentials"
+    subtitle="Select recipients, review readiness and send personalized login SMS messages"
+    actions={<>{modeSwitch}<DeliveryQueueLink className="rounded-lg bg-aqua-700 px-4 py-2 text-sm font-semibold text-white hover:bg-aqua-600" /></>}
+  >
+    <Notice error={error} success={success} />
+    <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_400px]">
+      <div>
+        <Card title="Choose campaign recipients">
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-2 rounded-xl bg-slate-100 p-1">
+              <button type="button" onClick={() => setSelectionMode("SELECTED")} className={`rounded-lg px-3 py-2 text-sm font-bold transition ${selectionMode === "SELECTED" ? "bg-white text-aqua-700 shadow-sm" : "text-slate-500"}`}>Selected customers</button>
+              <button type="button" onClick={() => setSelectionMode("ALL")} className={`rounded-lg px-3 py-2 text-sm font-bold transition ${selectionMode === "ALL" ? "bg-white text-red-700 shadow-sm" : "text-slate-500"}`}>All eligible customers</button>
+            </div>
+            {selectionMode === "SELECTED" ? <>
+              <div className="flex items-center justify-between gap-2"><p className="text-xs text-slate-500">Choose up to 100 customers for a controlled test.</p><strong className="shrink-0 text-sm text-aqua-700">{selectedCustomerIds.length} selected</strong></div>
+              <input className={`${INPUT} py-2`} value={customerSearch} onChange={(event) => setCustomerSearch(event.target.value)} placeholder="Search customer, account or phone number..." />
+              <div className="h-52 overflow-y-auto rounded-xl border border-slate-200">
+                {matchingCustomers.length ? matchingCustomers.map((customer) => {
+                  const customerId = String(customer.customerId);
+                  const checked = selectedCustomerIds.includes(customerId);
+                  return <label key={customerId} className={`flex cursor-pointer items-center gap-3 border-b border-slate-100 px-3 py-2 last:border-0 ${checked ? "bg-emerald-50" : "bg-white hover:bg-slate-50"}`}>
+                    <input type="checkbox" className={CHECKBOX} checked={checked} onChange={() => toggleCustomer(customerId)} />
+                    <span className="min-w-0 flex-1"><span className="block truncate text-sm font-bold text-slate-800">{customer.customerName || customer.customerNumber}</span><span className="block truncate text-xs text-slate-500">{customer.customerNumber} | A/C {customer.accountNumber} | {customer.phoneNumber}</span></span>
+                  </label>;
+                }) : <p className="p-4 text-center text-sm text-slate-500">No eligible customers match this search.</p>}
+              </div>
+              {selectedCustomerIds.length > 0 && <button type="button" onClick={() => setSelectedCustomerIds([])} className="text-xs font-semibold text-slate-500 hover:text-slate-800">Clear selection</button>}
+            </> : <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm leading-5 text-red-900"><strong>Full campaign selected.</strong> Passwords and SMS delivery will be processed for all {count("eligible")} eligible customers.</div>}
+          </div>
+        </Card>
+      </div>
+      <div>
+        <Card title="Campaign readiness">
+          <div className="space-y-2.5">
+            <div className="grid grid-cols-2 gap-2">
+              <div className="rounded-xl bg-sky-50 p-3"><span className="block text-xs font-semibold text-sky-800">Active customers</span><strong className="text-xl">{count("activeCustomers")}</strong></div>
+              <div className="rounded-xl bg-emerald-50 p-3"><span className="block text-xs font-semibold text-emerald-800">Ready to prepare</span><strong className="text-xl text-emerald-700">{count("eligible")}</strong></div>
+            </div>
+            <div className="grid grid-cols-2 gap-2 text-xs text-slate-600">
+              <div className="rounded-lg bg-slate-50 px-3 py-2">Missing phone <strong className="float-right text-slate-800">{count("missingPhone")}</strong></div>
+              <div className="rounded-lg bg-slate-50 px-3 py-2">SMS opted out <strong className="float-right text-slate-800">{count("smsOptOut")}</strong></div>
+              <div className="rounded-lg bg-slate-50 px-3 py-2">Missing name <strong className="float-right text-slate-800">{count("missingPasswordName")}</strong></div>
+              <div className="rounded-lg bg-slate-50 px-3 py-2">Missing account <strong className="float-right text-slate-800">{count("missingAccount")}</strong></div>
+              <div className="rounded-lg bg-slate-50 px-3 py-2">Invalid account <strong className="float-right text-slate-800">{count("invalidAccount")}</strong></div>
+              <div className="rounded-lg bg-slate-50 px-3 py-2">Already prepared <strong className="float-right text-slate-800">{count("alreadyPrepared")}</strong></div>
+            </div>
+            <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-900"><strong>Warning:</strong> Existing passwords will be replaced and SMS delivery starts immediately.</p>
+            <Button tone="green" className="w-full py-3" onClick={prepareCampaign} disabled={busy || loading || (selectionMode === "SELECTED" ? !selectedCustomerIds.length : !Number(audience?.eligible))}>{busy ? "Generating credentials and sending..." : `Generate and send ${selectionMode === "ALL" ? count("eligible") : selectedCustomerIds.length.toLocaleString()} SMS messages`}</Button>
+          </div>
+        </Card>
+      </div>
+    </div>
+    <div className="mt-4 grid gap-3 lg:grid-cols-3">
+      <details className="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm"><summary className="cursor-pointer text-sm font-bold text-slate-800">SMS template <span className="font-normal text-slate-500">({smsSegments} segments)</span></summary><pre className="mt-3 max-h-72 overflow-auto whitespace-pre-wrap rounded-lg bg-slate-50 p-3 text-xs leading-5 text-slate-700">{loading ? "Loading template..." : audience?.template}</pre><p className="mt-2 text-xs text-slate-500">{templateLength.toLocaleString()} characters before credentials.</p></details>
+      <details className="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm"><summary className="cursor-pointer text-sm font-bold text-slate-800">Password and account rules</summary><div className="mt-3 space-y-2 text-xs leading-5 text-slate-600"><p><strong>Password:</strong> {audience?.passwordRule || "Surname + account number with leading zeros removed."}</p><p><strong>Username:</strong> Exact shortened username with collision fallback.</p><p><strong>Multiple accounts:</strong> The primary account creates the password; every account stays linked.</p></div></details>
+      <details className="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm"><summary className="cursor-pointer text-sm font-bold text-slate-800">Selected customer SMS preview</summary>{previewCustomer ? <><p className="mt-2 text-xs font-semibold text-emerald-700">{previewCustomer.customerName} · A/C {previewCustomer.accountNumber}</p><pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap rounded-lg bg-slate-900 p-3 text-xs leading-5 text-slate-100">{previewCustomer.messagePreview}</pre></> : <p className="mt-3 text-xs text-slate-500">Select a customer to see their actual generated username and password.</p>}</details>
+    </div>
+  </Page>;
 }
 
 function GeneralSmsBroadcast({ modeSwitch }: { modeSwitch: ReactNode }) {

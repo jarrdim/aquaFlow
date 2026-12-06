@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "ts-node-dev --respawn --transpile-only src/index.ts",
     "build": "tsc -p .",
-    "test": "node --test -r ts-node/register src/lib/paymentAllocation.test.ts src/lib/newConnectionPayment.test.ts src/lib/readingEligibility.test.ts src/lib/readingBilling.test.ts src/lib/replacementBilling.test.ts src/lib/billingPeriodGroup.test.ts src/lib/directReconnection.test.ts src/lib/customerActivity.test.ts src/lib/propertyRouteSync.test.ts",
+    "test": "node --test -r ts-node/register src/lib/paymentAllocation.test.ts src/lib/newConnectionPayment.test.ts src/lib/readingEligibility.test.ts src/lib/readingBilling.test.ts src/lib/replacementBilling.test.ts src/lib/billingPeriodGroup.test.ts src/lib/directReconnection.test.ts src/lib/customerActivity.test.ts src/lib/propertyRouteSync.test.ts src/lib/mobileAppLaunch.test.ts",
     "start": "node dist/index.js",
     "prisma:generate": "prisma generate",
     "prisma:pull": "prisma db pull",
@@ -42,6 +42,7 @@
     "db:work-order-upgrade": "prisma db execute --file prisma/migrations/20260727143000_work_order_management/migration.sql --schema prisma/schema.prisma",
     "db:connection-upgrade": "prisma db execute --file prisma/migrations/20260727193000_new_connection_management/migration.sql --schema prisma/schema.prisma",
     "db:customer-workflow-upgrade": "prisma db execute --file prisma/migrations/20260730150000_customer_submission_workflows/migration.sql --schema prisma/schema.prisma",
+    "db:customer-sms-opt-out-upgrade": "prisma db execute --file prisma/migrations/20261105120000_customer_sms_opt_out/migration.sql --schema prisma/schema.prisma",
     "db:customer-documents-upgrade": "prisma db execute --file prisma/migrations/20260822190000_customer_documents/migration.sql --schema prisma/schema.prisma",
     "db:work-order-target-performance-upgrade": "prisma db execute --file prisma/migrations/20260822210000_work_order_target_performance/migration.sql --schema prisma/schema.prisma",
     "db:property-route-compatibility-upgrade": "prisma db execute --file prisma/migrations/20260822220000_property_route_compatibility/migration.sql --schema prisma/schema.prisma",

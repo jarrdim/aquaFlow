@@ -2,6 +2,7 @@ import { Router } from "express";
 import { z } from "zod";
 import nodemailer from "nodemailer";
 import crypto from "crypto";
+import bcrypt from "bcryptjs";
 import { prisma } from "../lib/prisma";
 import { requireAuth, requireRole } from "../middleware/auth";
 import {
@@ -10,6 +11,14 @@ import {
 } from "../lib/notificationSecrets";
 import { createPaymentLinkToken, publicAppUrl } from "../lib/paymentLink";
 import { billingCycleLabel, isFinalBillNotificationEligible, notificationRequiresPostedBill } from "../lib/billingPeriodGroup";
+import { preferredCustomerPortalUsername, resolveCustomerPortalUsername } from "../lib/customerPortalUsername";
+import {
+  MOBILE_APP_LAUNCH_NOTIFICATION_TYPE,
+  MOBILE_APP_LAUNCH_SMS_TEMPLATE,
+  mobileAppPasswordAccountPart,
+  mobileAppInitialPassword,
+  renderMobileAppLaunchSms,
+} from "../lib/mobileAppLaunch";
 
 export const notificationsRouter = Router();
 
@@ -240,6 +249,7 @@ const managers = requireRole(
   "CREDIT_CONTROL_OFFICER",
 );
 const administrators = requireRole("SYSTEM_ADMIN");
+const portalCampaignManagers = requireRole("SYSTEM_ADMIN", "CUSTOMER_CARE_OFFICER");
 const uid = (req: any) => (req.user?.userId ? BigInt(req.user.userId) : null);
 const customerName = (customer: any) =>
   customer?.organizationName ||
@@ -1451,6 +1461,257 @@ notificationsRouter.post("/send-general-broadcast", managers, async (req, res, n
       created: created.count,
       skippedDuplicate: customers.length - data.length,
       queued: true,
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+const mobileAppCampaignCustomerSelect = {
+  customerId: true,
+  customerNumber: true,
+  customerType: true,
+  firstName: true,
+  middleName: true,
+  lastName: true,
+  organizationName: true,
+  phoneNumber: true,
+  smsOptOut: true,
+  accounts: {
+    select: { accountId: true, accountNumber: true },
+    orderBy: { accountNumber: "asc" as const },
+  },
+  notifications: {
+    where: { notificationType: MOBILE_APP_LAUNCH_NOTIFICATION_TYPE },
+    select: { notificationId: true },
+    take: 1,
+  },
+  users: {
+    where: { userType: "CUSTOMER" },
+    select: { username: true },
+    take: 1,
+  },
+} as const;
+
+function mobileAppPasswordName(customer: { lastName: string | null; organizationName: string | null }) {
+  return customer.lastName?.trim() || customer.organizationName?.trim() || "";
+}
+
+function mobileAppCampaignExclusion(customer: {
+  phoneNumber: string;
+  smsOptOut: boolean;
+  lastName: string | null;
+  organizationName: string | null;
+  accounts: Array<{ accountNumber: string }>;
+  notifications: Array<{ notificationId: bigint }>;
+}) {
+  if (!customer.phoneNumber.trim()) return "missingPhone";
+  if (customer.smsOptOut) return "smsOptOut";
+  if (!mobileAppPasswordName(customer)) return "missingPasswordName";
+  if (!customer.accounts.length) return "missingAccount";
+  try {
+    mobileAppPasswordAccountPart(customer.accounts[0].accountNumber);
+  } catch {
+    return "invalidAccount";
+  }
+  if (customer.notifications.length) return "alreadyPrepared";
+  return null;
+}
+
+notificationsRouter.get("/mobile-app-launch/audience", portalCampaignManagers, async (_req, res, next) => {
+  try {
+    const customers = await prisma.customer.findMany({
+      where: { status: "ACTIVE" },
+      select: mobileAppCampaignCustomerSelect,
+      orderBy: { customerNumber: "asc" },
+    });
+    const counts: Record<string, number> = {
+      activeCustomers: customers.length,
+      eligible: 0,
+      missingPhone: 0,
+      smsOptOut: 0,
+      missingPasswordName: 0,
+      missingAccount: 0,
+      invalidAccount: 0,
+      alreadyPrepared: 0,
+    };
+    const eligibleCustomers = [];
+    for (const customer of customers) {
+      const exclusion = mobileAppCampaignExclusion(customer);
+      counts[exclusion || "eligible"] += 1;
+      if (!exclusion) {
+        const accountNumber = customer.accounts[0].accountNumber;
+        const passwordPreview = mobileAppInitialPassword(mobileAppPasswordName(customer), accountNumber);
+        const usernamePreview = customer.users[0]?.username || preferredCustomerPortalUsername(customer.customerNumber);
+        eligibleCustomers.push({
+          customerId: customer.customerId.toString(),
+          customerNumber: customer.customerNumber,
+          customerName: customerName(customer),
+          phoneNumber: customer.phoneNumber,
+          accountNumber,
+          passwordPreview,
+          usernamePreview,
+          messagePreview: renderMobileAppLaunchSms(usernamePreview, passwordPreview),
+        });
+      }
+    }
+    res.json({
+      ...counts,
+      eligibleCustomers,
+      template: MOBILE_APP_LAUNCH_SMS_TEMPLATE,
+      passwordRule: "Surname + numeric part of the primary account number with leading zeros removed. Example: OMENTA + ACC-08407 = OMENTA8407. Zeros inside the number are preserved.",
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+notificationsRouter.post("/mobile-app-launch/prepare", portalCampaignManagers, async (req, res, next) => {
+  const parsed = z.object({
+    confirmation: z.literal("GENERATE AND QUEUE"),
+    selectionMode: z.enum(["SELECTED", "ALL"]).default("SELECTED"),
+    customerIds: z.array(id).max(100).default([]),
+  }).superRefine((value, context) => {
+    if (value.selectionMode === "SELECTED" && !value.customerIds.length) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ["customerIds"], message: "Select at least one customer" });
+    }
+  }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "Campaign confirmation is required" });
+
+  try {
+    const customers = await prisma.customer.findMany({
+      where: { status: "ACTIVE" },
+      select: mobileAppCampaignCustomerSelect,
+      orderBy: { customerNumber: "asc" },
+    });
+    const allEligible = customers.filter((customer) => !mobileAppCampaignExclusion(customer));
+    const selectedIds = new Set(parsed.data.customerIds.map(String));
+    const eligible = parsed.data.selectionMode === "ALL"
+      ? allEligible
+      : allEligible.filter((customer) => selectedIds.has(customer.customerId.toString()));
+    if (parsed.data.selectionMode === "SELECTED" && eligible.length !== selectedIds.size) {
+      return res.status(409).json({ error: "One or more selected customers are no longer eligible. Refresh the customer list and try again." });
+    }
+    if (!eligible.length) {
+      return res.status(409).json({ error: "No eligible customers remain for this mobile app launch campaign" });
+    }
+
+    let created = 0;
+    const createdIds: bigint[] = [];
+    const failures: Array<{ customerNumber: string; reason: string }> = [];
+    for (const customer of eligible) {
+      const primaryAccount = customer.accounts[0];
+      const password = mobileAppInitialPassword(mobileAppPasswordName(customer), primaryAccount.accountNumber);
+      const passwordHash = await bcrypt.hash(password, 12);
+      const displayName = customer.organizationName ||
+        [customer.firstName, customer.middleName, customer.lastName].filter(Boolean).join(" ") ||
+        customer.customerNumber;
+      const nameParts = displayName.trim().split(/\s+/);
+
+      try {
+        const notificationId = await prisma.$transaction(async (tx) => {
+          const duplicate = await tx.notification.findFirst({
+            where: { customerId: customer.customerId, notificationType: MOBILE_APP_LAUNCH_NOTIFICATION_TYPE },
+            select: { notificationId: true },
+          });
+          if (duplicate) throw new Error("Campaign credentials were already prepared");
+
+          const portalUsername = await resolveCustomerPortalUsername(
+            customer.customerNumber,
+            customer.customerId,
+            (username) => tx.user.findUnique({ where: { username }, select: { customerId: true } }),
+          );
+          const existing = await tx.user.findFirst({
+            where: { OR: [{ username: customer.customerNumber }, { customerId: customer.customerId }] },
+          });
+          const common = {
+            username: portalUsername,
+            firstName: nameParts[0] || "Customer",
+            lastName: nameParts.slice(1).join(" ") || "Account",
+            phoneNumber: customer.phoneNumber,
+            passwordHash,
+            userType: "CUSTOMER",
+            customerId: customer.customerId,
+            status: "ACTIVE",
+          };
+          const user = existing
+            ? await tx.user.update({ where: { userId: existing.userId }, data: common })
+            : await tx.user.create({
+                data: {
+                  ...common,
+                  emailAddress: `${customer.customerNumber.toLowerCase()}@customer.samdamte.local`,
+                },
+              });
+
+          await Promise.all(customer.accounts.map((account, index) =>
+            tx.customerAccountAccess.upsert({
+              where: { userId_accountId: { userId: user.userId, accountId: account.accountId } },
+              update: { status: "ACTIVE", accessRole: "OWNER", verifiedAt: new Date(), isDefault: index === 0 },
+              create: {
+                userId: user.userId,
+                accountId: account.accountId,
+                status: "ACTIVE",
+                accessRole: "OWNER",
+                verifiedAt: new Date(),
+                isDefault: index === 0,
+              },
+            }),
+          ));
+          const notification = await tx.notification.create({
+            data: {
+              customerId: customer.customerId,
+              accountId: primaryAccount.accountId,
+              notificationType: MOBILE_APP_LAUNCH_NOTIFICATION_TYPE,
+              channel: "SMS",
+              recipient: customer.phoneNumber,
+              messageBody: renderMobileAppLaunchSms(user.username, password),
+              requestedBy: uid(req),
+              metadata: {
+                targetType: "ALL_ACTIVE_CUSTOMERS",
+                campaignType: MOBILE_APP_LAUNCH_NOTIFICATION_TYPE,
+                accountNumber: primaryAccount.accountNumber,
+                passwordRule: "SURNAME_PLUS_ACCOUNT_WITHOUT_LEADING_ZEROS",
+              },
+            },
+            select: { notificationId: true },
+          });
+          return notification.notificationId;
+        });
+        createdIds.push(notificationId);
+        created += 1;
+      } catch (error) {
+        failures.push({
+          customerNumber: customer.customerNumber,
+          reason: error instanceof Error ? error.message : "Portal credentials could not be prepared",
+        });
+      }
+    }
+
+    if (!created) {
+      return res.status(409).json({ error: "No customer credentials were prepared", failures: failures.slice(0, 25) });
+    }
+    const processed: any[] = [];
+    const concurrency = 10;
+    for (let offset = 0; offset < createdIds.length; offset += concurrency) {
+      processed.push(...(await Promise.all(
+        createdIds.slice(offset, offset + concurrency).map((notificationId) => processOne(notificationId)),
+      )));
+    }
+    const sent = processed.filter((notification) =>
+      notification && ["SENT", "DELIVERED"].includes(notification.deliveryStatus),
+    ).length;
+    const deliveryFailed = processed.filter((notification) =>
+      !notification || !["SENT", "DELIVERED"].includes(notification.deliveryStatus),
+    ).length;
+
+    res.status(201).json({
+      eligible: eligible.length,
+      created,
+      failed: failures.length,
+      failures: failures.slice(0, 25),
+      sent,
+      deliveryFailed,
+      queued: deliveryFailed > 0,
     });
   } catch (error) {
     next(error);
