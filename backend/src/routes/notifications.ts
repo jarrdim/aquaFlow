@@ -1641,11 +1641,18 @@ notificationsRouter.post("/mobile-app-launch/prepare", portalCampaignManagers, a
           const existing = await tx.user.findFirst({
             where: { OR: [{ username: customer.customerNumber }, { customerId: customer.customerId }] },
           });
+          const phoneOwner = await tx.user.findUnique({
+            where: { phoneNumber: customer.phoneNumber },
+            select: { userId: true },
+          });
+          const portalPhoneNumber = !phoneOwner || phoneOwner.userId === existing?.userId
+            ? customer.phoneNumber
+            : null;
           const common = {
             username: portalUsername,
             firstName: nameParts[0] || "Customer",
             lastName: nameParts.slice(1).join(" ") || "Account",
-            phoneNumber: customer.phoneNumber,
+            phoneNumber: portalPhoneNumber,
             passwordHash,
             userType: "CUSTOMER",
             customerId: customer.customerId,
