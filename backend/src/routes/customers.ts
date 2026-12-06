@@ -10,6 +10,7 @@ import {
   customerActivityPagination,
   normalizeCustomerActivity,
 } from "../lib/customerActivity";
+import { resolveCustomerPortalUsername } from "../lib/customerPortalUsername";
 
 export const customersRouter = Router();
 customersRouter.use(requireAuth);
@@ -809,6 +810,14 @@ customersRouter.post(
 
     try {
       const result = await prisma.$transaction(async (tx) => {
+        const portalUsername = await resolveCustomerPortalUsername(
+          customer.customerNumber,
+          customer.customerId,
+          (username) => tx.user.findUnique({
+            where: { username },
+            select: { customerId: true },
+          }),
+        );
         const existing = await tx.user.findFirst({
           where: {
             OR: [
@@ -818,7 +827,7 @@ customersRouter.post(
           },
         });
         const common = {
-          username: customer.customerNumber,
+          username: portalUsername,
           firstName: nameParts[0] || "Customer",
           lastName: nameParts.slice(1).join(" ") || "Account",
           phoneNumber: parsed.data.phoneNumber,

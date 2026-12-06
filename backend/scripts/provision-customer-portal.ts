@@ -1,6 +1,7 @@
 import "dotenv/config";
 import bcrypt from "bcryptjs";
 import { PrismaClient } from "@prisma/client";
+import { resolveCustomerPortalUsername } from "../src/lib/customerPortalUsername";
 
 const prisma = new PrismaClient();
 
@@ -25,11 +26,16 @@ async function main() {
   const nameParts = displayName.trim().split(/\s+/);
   const emailAddress = customer.emailAddress?.trim() || `${customerNumber.toLowerCase()}@customer.samdamte.local`;
   const passwordHash = await bcrypt.hash(password, 12);
+  const portalUsername = await resolveCustomerPortalUsername(
+    customerNumber,
+    customer.customerId,
+    (username) => prisma.user.findUnique({ where: { username }, select: { customerId: true } }),
+  );
   const existing = await prisma.user.findFirst({
     where: { OR: [{ username: customerNumber }, { customerId: customer.customerId }] },
   });
   const data = {
-    username: customerNumber,
+    username: portalUsername,
     firstName: nameParts[0] || "Customer",
     lastName: nameParts.slice(1).join(" ") || "Account",
     emailAddress,

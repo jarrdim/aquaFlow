@@ -7,6 +7,7 @@ import { z } from "zod";
 import { prisma } from "../lib/prisma";
 import { rateLimit } from "../middleware/rateLimit";
 import { requireAuth, WEB_SESSION_COOKIE } from "../middleware/auth";
+import { resolveCustomerPortalUsername } from "../lib/customerPortalUsername";
 
 export const authRouter = Router();
 
@@ -211,9 +212,17 @@ authRouter.post("/customer/register", customerRegistrationLimiter, async (req, r
 
   try {
     const user = await prisma.$transaction(async (tx) => {
+      const portalUsername = await resolveCustomerPortalUsername(
+        customer.customerNumber,
+        customer.customerId,
+        (username) => tx.user.findUnique({
+          where: { username },
+          select: { customerId: true },
+        }),
+      );
       const created = await tx.user.create({
         data: {
-          username: customer.customerNumber,
+          username: portalUsername,
           firstName: nameParts[0] || "Customer",
           lastName: nameParts.slice(1).join(" ") || "Account",
           emailAddress,
@@ -257,16 +266,16 @@ authRouter.post("/login", loginLimiter, async (req, res) => {
   }
   const { username: identifier, password } = parsed.data;
 
-  let user = await prisma.user.findUnique({
-    where: { username: identifier },
+  const user = await prisma.user.findFirst({
+    where: {
+      OR: [
+        { username: { equals: identifier, mode: "insensitive" } },
+        { emailAddress: { equals: identifier, mode: "insensitive" } },
+        { customer: { is: { customerNumber: { equals: identifier, mode: "insensitive" } } } },
+      ],
+    },
     include: { userRoles: activeUserRoles },
   });
-  if (!user) {
-    user = await prisma.user.findFirst({
-      where: { emailAddress: { equals: identifier, mode: "insensitive" } },
-      include: { userRoles: activeUserRoles },
-    });
-  }
 
   if (!user || user.status !== "ACTIVE") {
     return res.status(401).json({ error: "Invalid credentials" });

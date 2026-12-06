@@ -44,6 +44,14 @@ interface CustomerDocument {
   fileSize?: number;
   createdAt: string;
 }
+
+function preferredPortalUsername(customerNumber: string) {
+  const normalized = customerNumber.trim().toUpperCase();
+  const segments = normalized.split("-").filter(Boolean);
+  const finalSegment = segments[segments.length - 1] ?? normalized;
+  const digits = finalSegment.replace(/\D/g, "");
+  return `CUST-${digits.replace(/^0+/, "") || "0"}`;
+}
 interface Account {
   accountId: string;
   accountNumber: string;
@@ -716,7 +724,7 @@ export default function CustomerDetail() {
             ) : (
               <form onSubmit={savePortalAccess} className="space-y-4 px-6 py-6">
                 <div className="rounded-xl border border-blue-100 bg-blue-50 p-4 text-sm text-blue-800">
-                  Username: <strong>{customer.customerNumber}</strong>. All {customer.accounts?.length ?? 0} linked water account(s) will be available in the app.
+                  Username: <strong>{preferredPortalUsername(customer.customerNumber)}</strong>. All {customer.accounts?.length ?? 0} linked water account(s) will be available in the app.
                 </div>
                 <Field label="Portal phone number">
                   <input className={FIELD_CLS} value={portalForm.phoneNumber} onChange={(event) => setPortalForm((current) => ({ ...current, phoneNumber: event.target.value }))} placeholder="+254700000000" autoComplete="tel" />
