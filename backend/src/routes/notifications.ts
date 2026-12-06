@@ -2,7 +2,6 @@ import { Router } from "express";
 import { z } from "zod";
 import nodemailer from "nodemailer";
 import crypto from "crypto";
-import bcrypt from "bcryptjs";
 import { prisma } from "../lib/prisma";
 import { requireAuth, requireRole } from "../middleware/auth";
 import {
@@ -19,6 +18,7 @@ import {
   mobileAppInitialPassword,
   renderMobileAppLaunchSms,
 } from "../lib/mobileAppLaunch";
+import { hashPasswordBatch } from "../lib/passwordHashBatch";
 
 export const notificationsRouter = Router();
 
@@ -1570,7 +1570,7 @@ notificationsRouter.post("/mobile-app-launch/prepare", portalCampaignManagers, a
     confirmation: z.literal("GENERATE AND QUEUE"),
     selectionMode: z.enum(["SELECTED", "ALL"]).default("SELECTED"),
     customerIds: z.array(id).max(100).default([]),
-    batchSize: z.coerce.number().int().min(1).max(25).default(25),
+    batchSize: z.coerce.number().int().min(1).max(100).default(100),
   }).superRefine((value, context) => {
     if (value.selectionMode === "SELECTED" && !value.customerIds.length) {
       context.addIssue({ code: z.ZodIssueCode.custom, path: ["customerIds"], message: "Select at least one customer" });
@@ -1610,10 +1610,16 @@ notificationsRouter.post("/mobile-app-launch/prepare", portalCampaignManagers, a
     let created = 0;
     const createdIds: bigint[] = [];
     const failures: Array<{ customerNumber: string; reason: string }> = [];
-    for (const customer of eligible) {
+    const preparedCustomers = eligible.map((customer) => ({
+      customer,
+      password: mobileAppInitialPassword(mobileAppPasswordName(customer), customer.accounts[0].accountNumber),
+    }));
+    const passwordHashes = await hashPasswordBatch(preparedCustomers.map((item) => item.password), 10);
+    for (const [preparedIndex, prepared] of preparedCustomers.entries()) {
+      const customer = prepared.customer;
       const primaryAccount = customer.accounts[0];
-      const password = mobileAppInitialPassword(mobileAppPasswordName(customer), primaryAccount.accountNumber);
-      const passwordHash = await bcrypt.hash(password, 12);
+      const password = prepared.password;
+      const passwordHash = passwordHashes[preparedIndex];
       const displayName = customer.organizationName ||
         [customer.firstName, customer.middleName, customer.lastName].filter(Boolean).join(" ") ||
         customer.customerNumber;

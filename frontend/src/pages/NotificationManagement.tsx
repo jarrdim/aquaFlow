@@ -730,7 +730,7 @@ function MobileAppLaunchCampaign({ modeSwitch }: { modeSwitch: ReactNode }) {
       };
 
       if (selectionMode === "SELECTED") {
-        const batchSize = 25;
+        const batchSize = 100;
         for (let offset = 0; offset < selectedCustomerIds.length; offset += batchSize) {
           const customerIds = selectedCustomerIds.slice(offset, offset + batchSize);
           setSendingPhase(`Processing batch ${Math.floor(offset / batchSize) + 1} of ${Math.ceil(selectedCustomerIds.length / batchSize)}…`);
@@ -744,7 +744,7 @@ function MobileAppLaunchCampaign({ modeSwitch }: { modeSwitch: ReactNode }) {
         let batchNumber = 1;
         while (remaining > 0) {
           setSendingPhase(`Processing batch ${batchNumber} · ${remaining.toLocaleString()} customers remaining…`);
-          const result = await api.prepareMobileAppLaunch({ selectionMode: "ALL", customerIds: [], batchSize: 25 });
+          const result = await api.prepareMobileAppLaunch({ selectionMode: "ALL", customerIds: [], batchSize: 100 });
           collect(result);
           const nextRemaining = Number(result.remainingEligible ?? 0);
           const completed = Math.max(0, remaining - nextRemaining);
