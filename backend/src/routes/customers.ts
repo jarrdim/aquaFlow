@@ -500,7 +500,34 @@ customersRouter.get("/:id", customerViewAccess, async (req, res) => {
       },
       users: {
         where: { userType: "CUSTOMER" },
-        select: { username: true, phoneNumber: true, status: true, updatedAt: true },
+        select: {
+          userId: true,
+          username: true,
+          phoneNumber: true,
+          status: true,
+          updatedAt: true,
+          customerAccountAccess: {
+            orderBy: [{ isDefault: "desc" }, { account: { accountNumber: "asc" } }],
+            include: {
+              account: {
+                include: {
+                  customer: {
+                    select: {
+                      customerId: true,
+                      customerNumber: true,
+                      customerType: true,
+                      firstName: true,
+                      middleName: true,
+                      lastName: true,
+                      organizationName: true,
+                    },
+                  },
+                  property: { select: { physicalAddress: true } },
+                },
+              },
+            },
+          },
+        },
         take: 1,
       },
     },
@@ -514,9 +541,227 @@ customersRouter.get("/:id", customerViewAccess, async (req, res) => {
       phoneNumber: users[0].phoneNumber,
       status: users[0].status,
       updatedAt: users[0].updatedAt,
+      linkedAccounts: users[0].customerAccountAccess.map((access) => ({
+        accountId: access.accountId,
+        accountNumber: access.account.accountNumber,
+        accountStatus: access.account.accountStatus,
+        currentBalance: access.account.currentBalance,
+        customerId: access.account.customer.customerId,
+        customerNumber: access.account.customer.customerNumber,
+        customerName: access.account.customer.customerType === "ORGANIZATION"
+          ? access.account.customer.organizationName || "Unnamed organization"
+          : [access.account.customer.firstName, access.account.customer.middleName, access.account.customer.lastName].filter(Boolean).join(" "),
+        propertyAddress: access.account.property.physicalAddress,
+        accessRole: access.accessRole,
+        accessStatus: access.status,
+        isDefault: access.isDefault,
+        verifiedAt: access.verifiedAt,
+        createdAt: access.createdAt,
+      })),
     } : null,
   });
 });
+
+const portalAccountLinkSchema = z.object({
+  accountId: z.coerce.bigint().positive(),
+  reason: z.string().trim().min(5).max(500),
+});
+
+const portalAccountActionSchema = z.object({
+  action: z.enum(["SET_DEFAULT", "ACTIVATE", "SUSPEND"]),
+  reason: z.string().trim().min(5).max(500),
+});
+
+async function customerPortalUser(customerId: bigint) {
+  return prisma.user.findFirst({
+    where: { customerId, userType: "CUSTOMER" },
+    select: { userId: true, username: true },
+  });
+}
+
+function portalAccessAuditChange(accountNumber: string, previousValue: string | null, newValue: string, reason: string) {
+  return [
+    { field: `portalAccountAccess:${accountNumber}`, previousValue, newValue },
+    { field: "portalAccountAccessReason", previousValue: null, newValue: reason },
+  ];
+}
+
+customersRouter.post(
+  "/:id/portal-access/accounts",
+  requireRoleOrPermission(["CUSTOMER_CARE_OFFICER"], ["CUSTOMER_MANAGE"]),
+  async (req, res, next) => {
+  if (!/^\d+$/.test(req.params.id)) return res.status(400).json({ error: "Invalid customer id" });
+  const parsed = portalAccountLinkSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  const customerId = BigInt(req.params.id);
+
+  try {
+    const [portalUser, account] = await Promise.all([
+      customerPortalUser(customerId),
+      prisma.customerAccount.findUnique({
+        where: { accountId: parsed.data.accountId },
+        include: {
+          customer: { select: { customerNumber: true } },
+          property: { select: { physicalAddress: true } },
+        },
+      }),
+    ]);
+    if (!portalUser) return res.status(409).json({ error: "Create the customer portal login before linking accounts" });
+    if (!account) return res.status(404).json({ error: "Water account not found" });
+
+    const conflictingAccess = await prisma.customerAccountAccess.findFirst({
+      where: {
+        accountId: account.accountId,
+        status: "ACTIVE",
+        userId: { not: portalUser.userId },
+      },
+      select: { user: { select: { username: true } } },
+    });
+    if (conflictingAccess) {
+      return res.status(409).json({
+        error: `This account is already active on portal login ${conflictingAccess.user.username}. Suspend that access before linking it here.`,
+      });
+    }
+
+    const result = await prisma.$transaction(async (tx) => {
+      const existing = await tx.customerAccountAccess.findUnique({
+        where: { userId_accountId: { userId: portalUser.userId, accountId: account.accountId } },
+      });
+      const activeCount = await tx.customerAccountAccess.count({
+        where: { userId: portalUser.userId, status: "ACTIVE" },
+      });
+      const access = await tx.customerAccountAccess.upsert({
+        where: { userId_accountId: { userId: portalUser.userId, accountId: account.accountId } },
+        update: { status: "ACTIVE", accessRole: "OWNER", verifiedAt: new Date() },
+        create: {
+          userId: portalUser.userId,
+          accountId: account.accountId,
+          status: "ACTIVE",
+          accessRole: "OWNER",
+          verifiedAt: new Date(),
+          isDefault: activeCount === 0,
+        },
+      });
+      await tx.customerProfileChange.create({
+        data: {
+          customerId,
+          action: existing ? "PORTAL_ACCOUNT_ACCESS_REACTIVATED" : "PORTAL_ACCOUNT_ACCESS_LINKED",
+          source: "ADMIN_PORTAL_ACCESS",
+          changes: portalAccessAuditChange(
+            account.accountNumber,
+            existing?.status ?? null,
+            "ACTIVE",
+            parsed.data.reason,
+          ),
+          changedBy: BigInt(req.user!.authUserId ?? req.user!.userId),
+        },
+      });
+      return access;
+    });
+
+    res.status(201).json({
+      message: `${account.accountNumber} is now available on ${portalUser.username}`,
+      access: result,
+    });
+  } catch (error) {
+    next(error);
+  }
+  },
+);
+
+customersRouter.patch(
+  "/:id/portal-access/accounts/:accountId",
+  requireRoleOrPermission(["CUSTOMER_CARE_OFFICER"], ["CUSTOMER_MANAGE"]),
+  async (req, res, next) => {
+  if (!/^\d+$/.test(req.params.id) || !/^\d+$/.test(req.params.accountId)) {
+    return res.status(400).json({ error: "Invalid customer or account id" });
+  }
+  const parsed = portalAccountActionSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  const customerId = BigInt(req.params.id);
+  const accountId = BigInt(req.params.accountId);
+
+  try {
+    const portalUser = await customerPortalUser(customerId);
+    if (!portalUser) return res.status(409).json({ error: "This customer does not have a portal login" });
+    const access = await prisma.customerAccountAccess.findUnique({
+      where: { userId_accountId: { userId: portalUser.userId, accountId } },
+      include: { account: { select: { accountNumber: true } } },
+    });
+    if (!access) return res.status(404).json({ error: "This account is not linked to the portal login" });
+
+    if (parsed.data.action === "ACTIVATE") {
+      const conflictingAccess = await prisma.customerAccountAccess.findFirst({
+        where: { accountId, status: "ACTIVE", userId: { not: portalUser.userId } },
+        select: { user: { select: { username: true } } },
+      });
+      if (conflictingAccess) {
+        return res.status(409).json({ error: `This account is already active on portal login ${conflictingAccess.user.username}` });
+      }
+    }
+
+    await prisma.$transaction(async (tx) => {
+      if (parsed.data.action === "SET_DEFAULT") {
+        if (access.status !== "ACTIVE") throw new Error("DEFAULT_ACCOUNT_MUST_BE_ACTIVE");
+        await tx.customerAccountAccess.updateMany({
+          where: { userId: portalUser.userId, isDefault: true },
+          data: { isDefault: false },
+        });
+        await tx.customerAccountAccess.update({
+          where: { accessId: access.accessId },
+          data: { isDefault: true },
+        });
+      } else if (parsed.data.action === "ACTIVATE") {
+        const activeCount = await tx.customerAccountAccess.count({ where: { userId: portalUser.userId, status: "ACTIVE" } });
+        await tx.customerAccountAccess.update({
+          where: { accessId: access.accessId },
+          data: { status: "ACTIVE", verifiedAt: new Date(), isDefault: activeCount === 0 },
+        });
+      } else {
+        const activeLinks = await tx.customerAccountAccess.findMany({
+          where: { userId: portalUser.userId, status: "ACTIVE" },
+          orderBy: [{ isDefault: "desc" }, { account: { accountNumber: "asc" } }],
+        });
+        if (activeLinks.length <= 1) throw new Error("FINAL_ACTIVE_PORTAL_ACCOUNT");
+        await tx.customerAccountAccess.update({
+          where: { accessId: access.accessId },
+          data: { status: "INACTIVE", isDefault: false },
+        });
+        if (access.isDefault) {
+          const replacement = activeLinks.find((item) => item.accountId !== access.accountId)!;
+          await tx.customerAccountAccess.update({ where: { accessId: replacement.accessId }, data: { isDefault: true } });
+        }
+      }
+
+      const nextValue = parsed.data.action === "SET_DEFAULT" ? "DEFAULT" : parsed.data.action === "ACTIVATE" ? "ACTIVE" : "INACTIVE";
+      await tx.customerProfileChange.create({
+        data: {
+          customerId,
+          action: `PORTAL_ACCOUNT_${parsed.data.action}`,
+          source: "ADMIN_PORTAL_ACCESS",
+          changes: portalAccessAuditChange(
+            access.account.accountNumber,
+            access.isDefault ? "DEFAULT" : access.status,
+            nextValue,
+            parsed.data.reason,
+          ),
+          changedBy: BigInt(req.user!.authUserId ?? req.user!.userId),
+        },
+      });
+    });
+
+    res.json({ message: `${access.account.accountNumber} portal access updated` });
+  } catch (error) {
+    if (error instanceof Error && error.message === "FINAL_ACTIVE_PORTAL_ACCOUNT") {
+      return res.status(409).json({ error: "The final active account cannot be removed. Suspend the portal login instead." });
+    }
+    if (error instanceof Error && error.message === "DEFAULT_ACCOUNT_MUST_BE_ACTIVE") {
+      return res.status(409).json({ error: "Only an active linked account can be the default" });
+    }
+    next(error);
+  }
+  },
+);
 
 function customerActivityUnion(customerId: bigint) {
   return Prisma.sql`
@@ -845,20 +1090,35 @@ customersRouter.post(
               },
             });
 
-        await Promise.all(customer.accounts.map((account, index) =>
-          tx.customerAccountAccess.upsert({
-            where: { userId_accountId: { userId: user.userId, accountId: account.accountId } },
-            update: { status: "ACTIVE", accessRole: "OWNER", verifiedAt: new Date(), isDefault: index === 0 },
-            create: {
+        const currentAccess = await tx.customerAccountAccess.findMany({
+          where: { userId: user.userId },
+          orderBy: [{ isDefault: "desc" }, { createdAt: "asc" }],
+        });
+        const currentAccountIds = new Set(currentAccess.map((access) => access.accountId.toString()));
+        const preservedDefault = currentAccess.find((access) => access.status === "ACTIVE" && access.isDefault)
+          ?? currentAccess.find((access) => access.status === "ACTIVE");
+        const initialDefaultAccountId = preservedDefault?.accountId
+          ?? (currentAccess.length === 0 ? customer.accounts[0]?.accountId : undefined);
+
+        await Promise.all(customer.accounts
+          .filter((account) => !currentAccountIds.has(account.accountId.toString()))
+          .map((account) => tx.customerAccountAccess.create({
+            data: {
               userId: user.userId,
               accountId: account.accountId,
               status: "ACTIVE",
               accessRole: "OWNER",
               verifiedAt: new Date(),
-              isDefault: index === 0,
+              isDefault: account.accountId === initialDefaultAccountId,
             },
-          }),
-        ));
+          })));
+
+        if (preservedDefault && !preservedDefault.isDefault) {
+          await tx.customerAccountAccess.update({
+            where: { accessId: preservedDefault.accessId },
+            data: { isDefault: true },
+          });
+        }
         return { user, created: !existing };
       });
 

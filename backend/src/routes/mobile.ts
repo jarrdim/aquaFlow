@@ -1477,6 +1477,7 @@ mobileRouter.get("/customer/overview", requireRole("CUSTOMER"), async (req, res,
       return res.status(404).json({ error: "No verified water account is linked to this login" });
     }
     const accountIds = accessRows.map((access) => access.accountId);
+    const accessByAccountId = new Map(accessRows.map((access) => [access.accountId.toString(), access]));
     const customerIds = [...new Set(accessRows.map((access) => access.account.customerId))];
     const tokenCustomerId = BigInt(req.user!.customerId ?? req.user!.userId);
     const customerId = customerIds.some((id) => id === tokenCustomerId) ? tokenCustomerId : customerIds[0];
@@ -1524,9 +1525,18 @@ mobileRouter.get("/customer/overview", requireRole("CUSTOMER"), async (req, res,
       }),
     ]);
     const settings = await prisma.systemSetting.findUnique({ where: { settingId: 1n } });
-    const accounts = accessibleAccounts.map((account) => ({
+    const accounts = accessibleAccounts
+      .sort((left, right) => {
+        const leftAccess = accessByAccountId.get(left.accountId.toString());
+        const rightAccess = accessByAccountId.get(right.accountId.toString());
+        return Number(Boolean(rightAccess?.isDefault)) - Number(Boolean(leftAccess?.isDefault))
+          || left.accountNumber.localeCompare(right.accountNumber);
+      })
+      .map((account) => ({
       accountId: account.accountId,
       accountNumber: account.accountNumber,
+      accessRole: accessByAccountId.get(account.accountId.toString())?.accessRole ?? "OWNER",
+      isDefault: accessByAccountId.get(account.accountId.toString())?.isDefault ?? false,
       customerNumber: account.customer.customerNumber,
       customerName: customerDisplayName(account.customer),
       status: account.accountStatus,

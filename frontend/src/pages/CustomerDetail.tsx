@@ -33,7 +33,23 @@ interface Customer {
     phoneNumber?: string;
     status: string;
     updatedAt: string;
+    linkedAccounts: PortalLinkedAccount[];
   } | null;
+}
+interface PortalLinkedAccount {
+  accountId: string;
+  accountNumber: string;
+  accountStatus: string;
+  currentBalance: number;
+  customerId: string;
+  customerNumber: string;
+  customerName: string;
+  propertyAddress: string;
+  accessRole: string;
+  accessStatus: string;
+  isDefault: boolean;
+  verifiedAt?: string;
+  createdAt: string;
 }
 interface CustomerDocument {
   customerDocumentId: string;
@@ -59,6 +75,17 @@ interface Account {
   currentBalance: number;
   property?: { physicalAddress: string };
   category?: { categoryName: string };
+}
+interface AccountSearchResult extends Account {
+  customer: {
+    customerId: string;
+    customerNumber: string;
+    customerType: string;
+    firstName?: string;
+    middleName?: string;
+    lastName?: string;
+    organizationName?: string;
+  };
 }
 interface Property {
   propertyId: string;
@@ -246,6 +273,19 @@ export default function CustomerDetail() {
   const [portalSuccess, setPortalSuccess] = useState<string | null>(null);
   const [portalResult, setPortalResult] = useState<{ username: string; password: string; phoneNumber: string } | null>(null);
   const [portalForm, setPortalForm] = useState({ phoneNumber: "", password: "", confirmation: "" });
+  const [showPortalAccountsModal, setShowPortalAccountsModal] = useState(false);
+  const [showPortalAccountForm, setShowPortalAccountForm] = useState(false);
+  const [portalAccountSearch, setPortalAccountSearch] = useState("");
+  const [portalAccountResults, setPortalAccountResults] = useState<AccountSearchResult[]>([]);
+  const [portalAccountSearching, setPortalAccountSearching] = useState(false);
+  const [portalLinkForm, setPortalLinkForm] = useState({ accountId: "", reason: "" });
+  const [portalAccountAction, setPortalAccountAction] = useState<{
+    accountId: string;
+    accountNumber: string;
+    action: "SET_DEFAULT" | "ACTIVATE" | "SUSPEND";
+  } | null>(null);
+  const [portalAccountActionReason, setPortalAccountActionReason] = useState("");
+  const [portalAccountSaving, setPortalAccountSaving] = useState(false);
   const [showAccountStatusForm, setShowAccountStatusForm] = useState(false);
   const [accountStatus, setAccountStatus] = useState("");
   const [accountStatusSaving, setAccountStatusSaving] = useState(false);
@@ -363,6 +403,19 @@ export default function CustomerDetail() {
     loadActivity(1, activityFilter).catch((e) => setError(e.message));
   }, [rawId, activityFilter]);
 
+  useEffect(() => {
+    if (!showPortalAccountsModal || !showPortalAccountForm) return;
+    const search = portalAccountSearch.trim();
+    if (search.length < 2) {
+      setPortalAccountResults([]);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void loadPortalAccountSuggestions(search);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [showPortalAccountsModal, showPortalAccountForm, portalAccountSearch]);
+
   useEffect(() => () => {
     if (documentPreview) URL.revokeObjectURL(documentPreview.url);
   }, [documentPreview]);
@@ -464,15 +517,7 @@ export default function CustomerDetail() {
         phoneNumber: portalForm.phoneNumber,
         password: portalForm.password,
       });
-      setCustomer((current) => current ? {
-        ...current,
-        portalAccess: {
-          username: result.username,
-          phoneNumber: result.phoneNumber,
-          status: result.status,
-          updatedAt: new Date().toISOString(),
-        },
-      } : current);
+      setCustomer(await api.getCustomer(rawId));
       setPortalResult({
         username: result.username,
         phoneNumber: result.phoneNumber,
@@ -483,6 +528,83 @@ export default function CustomerDetail() {
       setPortalError(err.message);
     } finally {
       setPortalSaving(false);
+    }
+  }
+
+  async function loadPortalAccountSuggestions(search: string) {
+    setPortalError(null);
+    setPortalAccountSearching(true);
+    try {
+      const rows = await api.listAccounts(search, 12) as AccountSearchResult[];
+      const linkedIds = new Set((customer?.portalAccess?.linkedAccounts ?? []).map((item) => String(item.accountId)));
+      setPortalAccountResults(rows.filter((item) => !linkedIds.has(String(item.accountId))));
+    } catch (err: any) {
+      setPortalError(err.message ?? "Accounts could not be searched.");
+    } finally {
+      setPortalAccountSearching(false);
+    }
+  }
+
+  async function searchPortalAccounts(e: FormEvent) {
+    e.preventDefault();
+    const search = portalAccountSearch.trim();
+    if (search.length < 2) {
+      setPortalError("Enter at least 2 characters of the account number or customer name.");
+      return;
+    }
+    await loadPortalAccountSuggestions(search);
+  }
+
+  async function linkPortalAccount(e: FormEvent) {
+    e.preventDefault();
+    if (!rawId || !portalLinkForm.accountId) return;
+    if (portalLinkForm.reason.trim().length < 5) {
+      setPortalError("Enter a short reason confirming why this account belongs to the customer.");
+      return;
+    }
+    setPortalAccountSaving(true);
+    setPortalError(null);
+    try {
+      const result = await api.linkCustomerPortalAccount(rawId, portalLinkForm.accountId, portalLinkForm.reason.trim());
+      setCustomer(await api.getCustomer(rawId));
+      setPortalSuccess(result.message ?? "Account linked to the portal login.");
+      setPortalLinkForm({ accountId: "", reason: "" });
+      setPortalAccountResults([]);
+      setPortalAccountSearch("");
+      setShowPortalAccountForm(false);
+      await loadActivity(1, activityFilter);
+    } catch (err: any) {
+      setPortalError(err.message ?? "The account could not be linked.");
+    } finally {
+      setPortalAccountSaving(false);
+    }
+  }
+
+  async function savePortalAccountAction(e: FormEvent) {
+    e.preventDefault();
+    if (!rawId || !portalAccountAction) return;
+    if (portalAccountActionReason.trim().length < 5) {
+      setPortalError("Enter a reason for this access change.");
+      return;
+    }
+    setPortalAccountSaving(true);
+    setPortalError(null);
+    try {
+      const result = await api.updateCustomerPortalAccount(
+        rawId,
+        portalAccountAction.accountId,
+        portalAccountAction.action,
+        portalAccountActionReason.trim(),
+      );
+      setCustomer(await api.getCustomer(rawId));
+      setPortalSuccess(result.message ?? "Portal account access updated.");
+      setPortalAccountAction(null);
+      setPortalAccountActionReason("");
+      await loadActivity(1, activityFilter);
+    } catch (err: any) {
+      setPortalError(err.message ?? "Portal account access could not be updated.");
+    } finally {
+      setPortalAccountSaving(false);
     }
   }
 
@@ -663,13 +785,35 @@ export default function CustomerDetail() {
         {!editing && (
           <div className="flex flex-wrap items-center gap-2">
             {canManagePortal && (
-              <button
-                type="button"
-                onClick={openPortalForm}
-                className="rounded-lg border border-violet-200 bg-violet-50 px-4 py-2 text-sm font-semibold text-violet-700 transition-colors hover:bg-violet-100"
-              >
-                {customer.portalAccess ? "Reset portal password" : "Create portal login"}
-              </button>
+              <>
+                {customer.portalAccess && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 ring-1 ring-emerald-200">
+                    <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                    Portal login active
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={openPortalForm}
+                  className="rounded-lg border border-violet-200 bg-violet-50 px-4 py-2 text-sm font-semibold text-violet-700 transition-colors hover:bg-violet-100"
+                >
+                  {customer.portalAccess ? "Reset portal password" : "Create portal login"}
+                </button>
+                {customer.portalAccess && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab("properties");
+                      setPortalError(null);
+                      setShowPortalAccountForm(true);
+                      setShowPortalAccountsModal(true);
+                    }}
+                    className="rounded-lg border border-aqua-200 bg-aqua-50 px-4 py-2 text-sm font-semibold text-aqua-800 transition-colors hover:bg-aqua-100"
+                  >
+                    Manage linked accounts
+                  </button>
+                )}
+              </>
             )}
             {primaryAccount && (
               <Link
@@ -723,21 +867,34 @@ export default function CustomerDetail() {
               </div>
             ) : (
               <form onSubmit={savePortalAccess} className="space-y-4 px-6 py-6">
+                {customer.portalAccess && (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4">
+                    <div className="flex items-center gap-2 font-semibold text-emerald-800">
+                      <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
+                      Portal password is already set
+                    </div>
+                    <p className="mt-1.5 text-sm leading-5 text-emerald-700">
+                      The current password is protected and cannot be displayed. Only continue if you want to replace it with a new temporary password.
+                    </p>
+                  </div>
+                )}
                 <div className="rounded-xl border border-blue-100 bg-blue-50 p-4 text-sm text-blue-800">
-                  Username: <strong>{preferredPortalUsername(customer.customerNumber)}</strong>. All {customer.accounts?.length ?? 0} linked water account(s) will be available in the app.
+                  Username: <strong>{customer.portalAccess?.username ?? preferredPortalUsername(customer.customerNumber)}</strong>. {customer.portalAccess
+                    ? `${customer.portalAccess.linkedAccounts.filter((account) => account.accessStatus === "ACTIVE").length} active linked water account(s) are available in the app.`
+                    : `All ${customer.accounts?.length ?? 0} customer water account(s) will be linked when the login is created.`}
                 </div>
                 <Field label="Portal phone number">
                   <input className={FIELD_CLS} value={portalForm.phoneNumber} onChange={(event) => setPortalForm((current) => ({ ...current, phoneNumber: event.target.value }))} placeholder="+254700000000" autoComplete="tel" />
                 </Field>
                 <div className="grid gap-4 sm:grid-cols-2">
-                  <Field label="Temporary password">
+                  <Field label={customer.portalAccess ? "New temporary password" : "Temporary password"}>
                     <input type="password" className={FIELD_CLS} value={portalForm.password} onChange={(event) => setPortalForm((current) => ({ ...current, password: event.target.value }))} autoComplete="new-password" />
                   </Field>
-                  <Field label="Confirm password">
+                  <Field label={customer.portalAccess ? "Confirm new password" : "Confirm password"}>
                     <input type="password" className={FIELD_CLS} value={portalForm.confirmation} onChange={(event) => setPortalForm((current) => ({ ...current, confirmation: event.target.value }))} autoComplete="new-password" />
                   </Field>
                 </div>
-                <button type="button" onClick={generatePortalPassword} className="text-sm font-semibold text-violet-700 hover:text-violet-600">Generate a strong password</button>
+                <button type="button" onClick={generatePortalPassword} className="text-sm font-semibold text-violet-700 hover:text-violet-600">Generate {customer.portalAccess ? "a new " : "a "}strong password</button>
                 {portalError && <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{portalError}</div>}
                 <div className="flex justify-end gap-3 border-t border-slate-100 pt-4">
                   <button type="button" onClick={() => setShowPortalForm(false)} className="rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">Cancel</button>
@@ -1226,6 +1383,192 @@ export default function CustomerDetail() {
               )}
             </div>
           </div>
+
+          {/* Portal account access */}
+          {canManagePortal && showPortalAccountsModal && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-sm">
+            <section className="max-h-[90vh] w-full max-w-6xl overflow-y-auto rounded-2xl border border-violet-200 bg-white shadow-2xl">
+              <div className="flex flex-col gap-3 border-b border-violet-100 bg-violet-50/70 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-sm font-semibold text-slate-900">Portal account access</h2>
+                    {customer.portalAccess && (
+                      <span className="rounded-full bg-white px-2 py-0.5 font-mono text-xs font-semibold text-violet-700 ring-1 ring-violet-200">
+                        {customer.portalAccess.username}
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-1 text-xs text-slate-500">Control which water accounts are visible after this customer logs in.</p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {customer.portalAccess && (
+                    <button
+                      type="button"
+                      onClick={() => { setShowPortalAccountForm((value) => !value); setPortalError(null); }}
+                      className="rounded-lg bg-violet-700 px-3 py-2 text-xs font-semibold text-white hover:bg-violet-600"
+                    >
+                      {showPortalAccountForm ? "Hide search" : "+ Link existing account"}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => { setShowPortalAccountsModal(false); setPortalError(null); }}
+                    className="grid h-9 w-9 place-items-center rounded-full text-xl text-slate-500 hover:bg-white"
+                    aria-label="Close linked accounts"
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
+
+              {!customer.portalAccess ? (
+                <div className="px-4 py-4 text-sm text-slate-600">
+                  Create the portal login first. The customer&apos;s own accounts will be linked automatically.
+                </div>
+              ) : (
+                <>
+                  {showPortalAccountForm && (
+                    <div className="border-b border-slate-100 bg-slate-50/70 p-4">
+                      <form onSubmit={searchPortalAccounts} className="flex flex-col gap-2 sm:flex-row">
+                        <input
+                          className={`${FIELD_CLS} flex-1`}
+                          value={portalAccountSearch}
+                          onChange={(event) => setPortalAccountSearch(event.target.value)}
+                          placeholder="Search account number or customer name"
+                        />
+                        <button type="submit" disabled={portalAccountSearching} className="rounded-lg border border-violet-200 bg-white px-4 py-2 text-sm font-semibold text-violet-700 hover:bg-violet-50 disabled:opacity-50">
+                          {portalAccountSearching ? "Searching..." : "Search"}
+                        </button>
+                      </form>
+
+                      {portalAccountResults.length > 0 && (
+                        <form onSubmit={linkPortalAccount} className="mt-3 space-y-3 rounded-lg border border-slate-200 bg-white p-3">
+                          <div className="grid gap-2 md:grid-cols-2">
+                            {portalAccountResults.map((account) => {
+                              const accountCustomerName = account.customer.customerType === "ORGANIZATION"
+                                ? account.customer.organizationName
+                                : [account.customer.firstName, account.customer.middleName, account.customer.lastName].filter(Boolean).join(" ");
+                              const selected = portalLinkForm.accountId === String(account.accountId);
+                              return (
+                                <button
+                                  key={account.accountId}
+                                  type="button"
+                                  onClick={() => setPortalLinkForm((current) => ({ ...current, accountId: String(account.accountId) }))}
+                                  className={`rounded-lg border p-3 text-left transition-colors ${selected ? "border-violet-500 bg-violet-50 ring-2 ring-violet-100" : "border-slate-200 hover:border-violet-300"}`}
+                                >
+                                  <div className="font-semibold text-slate-900">{account.accountNumber}</div>
+                                  <div className="mt-0.5 text-xs text-slate-500">{account.customer.customerNumber} · {accountCustomerName || "Unnamed customer"}</div>
+                                  <div className="mt-1 text-xs font-medium text-slate-600">Balance {displayMoney(account.currentBalance)} · {account.accountStatus}</div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <textarea
+                            required
+                            minLength={5}
+                            value={portalLinkForm.reason}
+                            onChange={(event) => setPortalLinkForm((current) => ({ ...current, reason: event.target.value }))}
+                            className={`${FIELD_CLS} min-h-20`}
+                            placeholder="Reason and ownership confirmation, for example: Same customer verified using national ID"
+                          />
+                          <div className="flex justify-end">
+                            <button type="submit" disabled={!portalLinkForm.accountId || portalAccountSaving} className="rounded-lg bg-violet-700 px-4 py-2 text-sm font-semibold text-white hover:bg-violet-600 disabled:opacity-50">
+                              {portalAccountSaving ? "Linking..." : "Confirm account link"}
+                            </button>
+                          </div>
+                        </form>
+                      )}
+                      {portalAccountResults.length === 0 && portalAccountSearch.trim().length >= 2 && !portalAccountSearching && (
+                        <p className="mt-3 text-xs text-slate-500">No unlinked accounts match this search.</p>
+                      )}
+                    </div>
+                  )}
+
+                  {portalError && <div className="border-b border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{portalError}</div>}
+
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[900px] text-sm">
+                      <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                        <tr>
+                          <th className="px-4 py-2.5 text-left">Water account</th>
+                          <th className="px-4 py-2.5 text-left">Registered customer</th>
+                          <th className="px-4 py-2.5 text-left">Service address</th>
+                          <th className="px-4 py-2.5 text-right">Balance</th>
+                          <th className="px-4 py-2.5 text-left">Portal access</th>
+                          <th className="px-4 py-2.5 text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {(customer.portalAccess.linkedAccounts ?? []).map((access) => (
+                          <tr key={access.accountId} className={access.accessStatus === "ACTIVE" ? "" : "bg-slate-50 opacity-75"}>
+                            <td className="px-4 py-3">
+                              <div className="font-semibold text-aqua-800">{access.accountNumber}</div>
+                              <div className="text-xs text-slate-400">{access.accountStatus}</div>
+                            </td>
+                            <td className="px-4 py-3">
+                              <div className="font-medium text-slate-700">{access.customerName}</div>
+                              <div className="text-xs text-slate-400">{access.customerNumber}</div>
+                            </td>
+                            <td className="max-w-[260px] px-4 py-3 text-slate-600">{access.propertyAddress || "Not recorded"}</td>
+                            <td className="px-4 py-3 text-right font-semibold text-slate-700">{displayMoney(access.currentBalance)}</td>
+                            <td className="px-4 py-3">
+                              <div className="flex flex-wrap gap-1.5">
+                                <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${access.accessStatus === "ACTIVE" ? "bg-emerald-100 text-emerald-700" : "bg-slate-200 text-slate-600"}`}>
+                                  {access.accessStatus === "ACTIVE" ? "Active" : "Suspended"}
+                                </span>
+                                {access.isDefault && <span className="rounded-full bg-violet-100 px-2 py-0.5 text-xs font-semibold text-violet-700">Default</span>}
+                              </div>
+                            </td>
+                            <td className="px-4 py-3 text-right">
+                              <div className="flex justify-end gap-2">
+                                {access.accessStatus === "ACTIVE" && !access.isDefault && (
+                                  <button type="button" onClick={() => { setPortalAccountAction({ accountId: access.accountId, accountNumber: access.accountNumber, action: "SET_DEFAULT" }); setPortalAccountActionReason(""); setPortalError(null); }} className="rounded-md border border-violet-200 px-2.5 py-1.5 text-xs font-semibold text-violet-700 hover:bg-violet-50">Set default</button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => { setPortalAccountAction({ accountId: access.accountId, accountNumber: access.accountNumber, action: access.accessStatus === "ACTIVE" ? "SUSPEND" : "ACTIVATE" }); setPortalAccountActionReason(""); setPortalError(null); }}
+                                  className={`rounded-md border px-2.5 py-1.5 text-xs font-semibold ${access.accessStatus === "ACTIVE" ? "border-amber-200 text-amber-700 hover:bg-amber-50" : "border-emerald-200 text-emerald-700 hover:bg-emerald-50"}`}
+                                >
+                                  {access.accessStatus === "ACTIVE" ? "Remove access" : "Restore"}
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+            </section>
+            </div>
+          )}
+
+          {portalAccountAction && (
+            <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-sm">
+              <form onSubmit={savePortalAccountAction} className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
+                <h3 className="text-lg font-bold text-slate-900">
+                  {portalAccountAction.action === "SET_DEFAULT" ? "Set default account" : portalAccountAction.action === "SUSPEND" ? "Remove portal access" : "Restore portal access"}
+                </h3>
+                <p className="mt-1 text-sm text-slate-500">Account {portalAccountAction.accountNumber}. This change will be recorded in the customer activity history.</p>
+                <textarea
+                  autoFocus
+                  required
+                  minLength={5}
+                  value={portalAccountActionReason}
+                  onChange={(event) => setPortalAccountActionReason(event.target.value)}
+                  className={`${FIELD_CLS} mt-4 min-h-24`}
+                  placeholder="Reason for this access change"
+                />
+                <div className="mt-4 flex justify-end gap-2">
+                  <button type="button" onClick={() => { setPortalAccountAction(null); setPortalAccountActionReason(""); }} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">Cancel</button>
+                  <button type="submit" disabled={portalAccountSaving} className="rounded-lg bg-violet-700 px-4 py-2 text-sm font-semibold text-white hover:bg-violet-600 disabled:opacity-50">
+                    {portalAccountSaving ? "Saving..." : "Confirm change"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
 
           {/* Accounts section */}
           <div>

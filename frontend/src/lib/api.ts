@@ -220,6 +220,21 @@ export const api = {
       method: "POST",
       body: JSON.stringify(data),
     }),
+  linkCustomerPortalAccount: (id: string, accountId: string, reason: string) =>
+    request(`/customers/${id}/portal-access/accounts`, {
+      method: "POST",
+      body: JSON.stringify({ accountId, reason }),
+    }),
+  updateCustomerPortalAccount: (
+    id: string,
+    accountId: string,
+    action: "SET_DEFAULT" | "ACTIVATE" | "SUSPEND",
+    reason: string,
+  ) =>
+    request(`/customers/${id}/portal-access/accounts/${accountId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ action, reason }),
+    }),
   bulkUpdateCustomerStatus: (customerIds: string[], status: string) =>
     request("/customers/bulk-status", {
       method: "PATCH",
