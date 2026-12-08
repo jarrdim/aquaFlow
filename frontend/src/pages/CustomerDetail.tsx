@@ -68,6 +68,20 @@ function preferredPortalUsername(customerNumber: string) {
   const digits = finalSegment.replace(/\D/g, "");
   return `CUST-${digits.replace(/^0+/, "") || "0"}`;
 }
+function PasswordEyeIcon({ visible }: { visible: boolean }) {
+  return visible ? (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="h-5 w-5" aria-hidden="true">
+      <path d="M3 3l18 18" />
+      <path d="M10.6 10.7a2 2 0 002.7 2.7" />
+      <path d="M9.9 4.2A10.8 10.8 0 0112 4c5.5 0 9 5 9 5a15.7 15.7 0 01-2.1 2.6M6.6 6.6C4.3 8 3 10 3 10s3.5 5 9 5c1.3 0 2.5-.3 3.5-.7" />
+    </svg>
+  ) : (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="h-5 w-5" aria-hidden="true">
+      <path d="M3 12s3.5-5 9-5 9 5 9 5-3.5 5-9 5-9-5-9-5z" />
+      <circle cx="12" cy="12" r="2.5" />
+    </svg>
+  );
+}
 interface Account {
   accountId: string;
   accountNumber: string;
@@ -273,6 +287,7 @@ export default function CustomerDetail() {
   const [portalSuccess, setPortalSuccess] = useState<string | null>(null);
   const [portalResult, setPortalResult] = useState<{ username: string; password: string; phoneNumber: string } | null>(null);
   const [portalForm, setPortalForm] = useState({ phoneNumber: "", password: "", confirmation: "" });
+  const [showPortalPassword, setShowPortalPassword] = useState(false);
   const [showPortalAccountsModal, setShowPortalAccountsModal] = useState(false);
   const [showPortalAccountForm, setShowPortalAccountForm] = useState(false);
   const [portalAccountSearch, setPortalAccountSearch] = useState("");
@@ -484,6 +499,7 @@ export default function CustomerDetail() {
     if (!customer) return;
     setPortalError(null);
     setPortalResult(null);
+    setShowPortalPassword(false);
     setPortalForm({
       phoneNumber: customer.portalAccess?.phoneNumber || customer.phoneNumber || "",
       password: "",
@@ -885,7 +901,19 @@ export default function CustomerDetail() {
                   {[["Username", portalResult.username], ["Phone", portalResult.phoneNumber], ["Temporary password", portalResult.password]].map(([label, value]) => (
                     <div key={label} className="flex items-center justify-between gap-4 border-b border-slate-100 px-4 py-3 last:border-0">
                       <span className="text-sm text-slate-500">{label}</span>
-                      <span className="break-all text-right font-mono text-sm font-semibold text-slate-900">{value}</span>
+                      <span className="flex items-center gap-2 break-all text-right font-mono text-sm font-semibold text-slate-900">
+                        {label === "Temporary password" && !showPortalPassword ? "••••••••••••" : value}
+                        {label === "Temporary password" && (
+                          <button
+                            type="button"
+                            onClick={() => setShowPortalPassword((visible) => !visible)}
+                            className="rounded-md p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                            aria-label={showPortalPassword ? "Hide temporary password" : "Show temporary password"}
+                          >
+                            <PasswordEyeIcon visible={showPortalPassword} />
+                          </button>
+                        )}
+                      </span>
                     </div>
                   ))}
                 </div>
