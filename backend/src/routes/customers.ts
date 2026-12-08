@@ -705,7 +705,7 @@ customersRouter.post(
         });
         await tx.customerAccountAccess.update({
           where: { accessId: conflict.accessId },
-          data: { status: "INACTIVE", isDefault: false },
+          data: { status: "REVOKED", isDefault: false },
         });
         const replacement = activeLinks.find((item) => item.accountId !== conflict.accountId);
         if (conflict.isDefault && replacement) {
@@ -725,7 +725,7 @@ customersRouter.post(
               changes: portalAccessAuditChange(
                 conflict.account.accountNumber,
                 `ACTIVE on ${conflict.user.username}`,
-                "INACTIVE",
+                "REVOKED",
                 reasonResult.data.reason,
               ),
               changedBy: actorId,
@@ -812,7 +812,7 @@ customersRouter.patch(
         if (activeLinks.length <= 1) throw new Error("FINAL_ACTIVE_PORTAL_ACCOUNT");
         await tx.customerAccountAccess.update({
           where: { accessId: access.accessId },
-          data: { status: "INACTIVE", isDefault: false },
+          data: { status: "REVOKED", isDefault: false },
         });
         if (access.isDefault) {
           const replacement = activeLinks.find((item) => item.accountId !== access.accountId)!;
@@ -820,7 +820,7 @@ customersRouter.patch(
         }
       }
 
-      const nextValue = parsed.data.action === "SET_DEFAULT" ? "DEFAULT" : parsed.data.action === "ACTIVATE" ? "ACTIVE" : "INACTIVE";
+      const nextValue = parsed.data.action === "SET_DEFAULT" ? "DEFAULT" : parsed.data.action === "ACTIVATE" ? "ACTIVE" : "REVOKED";
       await tx.customerProfileChange.create({
         data: {
           customerId,
