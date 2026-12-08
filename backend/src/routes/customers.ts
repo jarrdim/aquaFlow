@@ -711,10 +711,6 @@ customersRouter.post(
         if (conflict.isDefault && replacement) {
           await tx.customerAccountAccess.update({ where: { accessId: replacement.accessId }, data: { isDefault: true } });
         }
-        if (!replacement) {
-          await tx.user.update({ where: { userId: conflict.userId }, data: { status: "SUSPENDED" } });
-        }
-
         const actorId = BigInt(req.user!.authUserId ?? req.user!.userId);
         if (conflict.user.customerId) {
           await tx.customerProfileChange.create({
@@ -803,7 +799,6 @@ customersRouter.patch(
           where: { accessId: access.accessId },
           data: { status: "ACTIVE", verifiedAt: new Date(), isDefault: activeCount === 0 },
         });
-        await tx.user.update({ where: { userId: portalUser.userId }, data: { status: "ACTIVE" } });
       } else {
         const activeLinks = await tx.customerAccountAccess.findMany({
           where: { userId: portalUser.userId, status: "ACTIVE" },
