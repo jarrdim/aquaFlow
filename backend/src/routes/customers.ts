@@ -620,6 +620,11 @@ customersRouter.post(
     if (conflictingAccess) {
       return res.status(409).json({
         error: `This account is already active on portal login ${conflictingAccess.user.username}. Suspend that access before linking it here.`,
+        code: "PORTAL_ACCOUNT_CONFLICT",
+        details: {
+          accountId: account.accountId.toString(),
+          username: conflictingAccess.user.username,
+        },
       });
     }
 
@@ -666,6 +671,87 @@ customersRouter.post(
   } catch (error) {
     next(error);
   }
+  },
+);
+
+customersRouter.post(
+  "/:id/portal-access/accounts/:accountId/release-conflict",
+  requireRoleOrPermission(["CUSTOMER_CARE_OFFICER"], ["CUSTOMER_MANAGE"]),
+  async (req, res, next) => {
+    if (!/^\d+$/.test(req.params.id) || !/^\d+$/.test(req.params.accountId)) {
+      return res.status(400).json({ error: "Invalid customer or account id" });
+    }
+    const reasonResult = z.object({ reason: z.string().trim().min(5).max(500) }).safeParse(req.body);
+    if (!reasonResult.success) return res.status(400).json({ error: reasonResult.error.flatten() });
+    const customerId = BigInt(req.params.id);
+    const accountId = BigInt(req.params.accountId);
+
+    try {
+      const targetUser = await customerPortalUser(customerId);
+      if (!targetUser) return res.status(409).json({ error: "This customer does not have a portal login" });
+      const conflict = await prisma.customerAccountAccess.findFirst({
+        where: { accountId, status: "ACTIVE", userId: { not: targetUser.userId } },
+        include: {
+          account: { select: { accountNumber: true } },
+          user: { select: { userId: true, username: true, customerId: true } },
+        },
+      });
+      if (!conflict) return res.status(409).json({ error: "The conflicting portal access is no longer active. Search again and retry." });
+
+      await prisma.$transaction(async (tx) => {
+        const activeLinks = await tx.customerAccountAccess.findMany({
+          where: { userId: conflict.userId, status: "ACTIVE" },
+          orderBy: [{ isDefault: "desc" }, { account: { accountNumber: "asc" } }],
+        });
+        await tx.customerAccountAccess.update({
+          where: { accessId: conflict.accessId },
+          data: { status: "INACTIVE", isDefault: false },
+        });
+        const replacement = activeLinks.find((item) => item.accountId !== conflict.accountId);
+        if (conflict.isDefault && replacement) {
+          await tx.customerAccountAccess.update({ where: { accessId: replacement.accessId }, data: { isDefault: true } });
+        }
+        if (!replacement) {
+          await tx.user.update({ where: { userId: conflict.userId }, data: { status: "SUSPENDED" } });
+        }
+
+        const actorId = BigInt(req.user!.authUserId ?? req.user!.userId);
+        if (conflict.user.customerId) {
+          await tx.customerProfileChange.create({
+            data: {
+              customerId: conflict.user.customerId,
+              action: "PORTAL_ACCOUNT_ACCESS_SUSPENDED_FOR_TRANSFER",
+              source: "ADMIN_PORTAL_ACCESS",
+              changes: portalAccessAuditChange(
+                conflict.account.accountNumber,
+                `ACTIVE on ${conflict.user.username}`,
+                "INACTIVE",
+                reasonResult.data.reason,
+              ),
+              changedBy: actorId,
+            },
+          });
+        }
+        await tx.customerProfileChange.create({
+          data: {
+            customerId,
+            action: "PORTAL_ACCOUNT_CONFLICT_RELEASED",
+            source: "ADMIN_PORTAL_ACCESS",
+            changes: portalAccessAuditChange(
+              conflict.account.accountNumber,
+              `ACTIVE on ${conflict.user.username}`,
+              "AVAILABLE_TO_LINK",
+              reasonResult.data.reason,
+            ),
+            changedBy: actorId,
+          },
+        });
+      });
+
+      res.json({ message: `${conflict.account.accountNumber} was suspended on ${conflict.user.username}. You can now link it here.` });
+    } catch (error) {
+      next(error);
+    }
   },
 );
 
@@ -717,6 +803,7 @@ customersRouter.patch(
           where: { accessId: access.accessId },
           data: { status: "ACTIVE", verifiedAt: new Date(), isDefault: activeCount === 0 },
         });
+        await tx.user.update({ where: { userId: portalUser.userId }, data: { status: "ACTIVE" } });
       } else {
         const activeLinks = await tx.customerAccountAccess.findMany({
           where: { userId: portalUser.userId, status: "ACTIVE" },

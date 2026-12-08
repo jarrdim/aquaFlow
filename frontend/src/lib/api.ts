@@ -225,6 +225,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ accountId, reason }),
     }),
+  releaseCustomerPortalAccountConflict: (id: string, accountId: string, reason: string) =>
+    request(`/customers/${id}/portal-access/accounts/${accountId}/release-conflict`, {
+      method: "POST",
+      body: JSON.stringify({ reason }),
+    }),
   updateCustomerPortalAccount: (
     id: string,
     accountId: string,

@@ -279,6 +279,7 @@ export default function CustomerDetail() {
   const [portalAccountResults, setPortalAccountResults] = useState<AccountSearchResult[]>([]);
   const [portalAccountSearching, setPortalAccountSearching] = useState(false);
   const [portalLinkForm, setPortalLinkForm] = useState({ accountId: "", reason: "" });
+  const [portalAccountConflict, setPortalAccountConflict] = useState<{ accountId: string; username: string } | null>(null);
   const [portalAccountAction, setPortalAccountAction] = useState<{
     accountId: string;
     accountNumber: string;
@@ -533,6 +534,7 @@ export default function CustomerDetail() {
 
   async function loadPortalAccountSuggestions(search: string) {
     setPortalError(null);
+    setPortalAccountConflict(null);
     setPortalAccountSearching(true);
     try {
       const rows = await api.listAccounts(search, 12) as AccountSearchResult[];
@@ -568,13 +570,40 @@ export default function CustomerDetail() {
       const result = await api.linkCustomerPortalAccount(rawId, portalLinkForm.accountId, portalLinkForm.reason.trim());
       setCustomer(await api.getCustomer(rawId));
       setPortalSuccess(result.message ?? "Account linked to the portal login.");
+      setPortalAccountConflict(null);
       setPortalLinkForm({ accountId: "", reason: "" });
       setPortalAccountResults([]);
       setPortalAccountSearch("");
       setShowPortalAccountForm(false);
       await loadActivity(1, activityFilter);
     } catch (err: any) {
+      setPortalAccountConflict(err.code === "PORTAL_ACCOUNT_CONFLICT" && err.details
+        ? { accountId: String(err.details.accountId), username: String(err.details.username) }
+        : null);
       setPortalError(err.message ?? "The account could not be linked.");
+    } finally {
+      setPortalAccountSaving(false);
+    }
+  }
+
+  async function releasePortalAccountConflict() {
+    if (!rawId || !portalAccountConflict) return;
+    if (portalLinkForm.reason.trim().length < 5) {
+      setPortalError("Enter the transfer reason before suspending the existing access.");
+      return;
+    }
+    setPortalAccountSaving(true);
+    try {
+      const result = await api.releaseCustomerPortalAccountConflict(
+        rawId,
+        portalAccountConflict.accountId,
+        portalLinkForm.reason.trim(),
+      );
+      setPortalAccountConflict(null);
+      setPortalError(null);
+      setPortalSuccess(result.message ?? "Existing portal access suspended. You can now confirm the new link.");
+    } catch (err: any) {
+      setPortalError(err.message ?? "The existing portal access could not be suspended.");
     } finally {
       setPortalAccountSaving(false);
     }
@@ -1453,7 +1482,11 @@ export default function CustomerDetail() {
                                 <button
                                   key={account.accountId}
                                   type="button"
-                                  onClick={() => setPortalLinkForm((current) => ({ ...current, accountId: String(account.accountId) }))}
+                                  onClick={() => {
+                                    setPortalLinkForm((current) => ({ ...current, accountId: String(account.accountId) }));
+                                    setPortalAccountConflict(null);
+                                    setPortalError(null);
+                                  }}
                                   className={`rounded-lg border p-3 text-left transition-colors ${selected ? "border-violet-500 bg-violet-50 ring-2 ring-violet-100" : "border-slate-200 hover:border-violet-300"}`}
                                 >
                                   <div className="font-semibold text-slate-900">{account.accountNumber}</div>
@@ -1484,7 +1517,21 @@ export default function CustomerDetail() {
                     </div>
                   )}
 
-                  {portalError && <div className="border-b border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{portalError}</div>}
+                  {portalError && (
+                    <div className="flex flex-col gap-3 border-b border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 sm:flex-row sm:items-center sm:justify-between">
+                      <span>{portalError}</span>
+                      {portalAccountConflict && (
+                        <button
+                          type="button"
+                          disabled={portalAccountSaving}
+                          onClick={() => void releasePortalAccountConflict()}
+                          className="shrink-0 rounded-lg border border-red-300 bg-white px-3 py-2 text-xs font-bold text-red-700 hover:bg-red-100 disabled:opacity-50"
+                        >
+                          {portalAccountSaving ? "Suspending..." : `Suspend access on ${portalAccountConflict.username}`}
+                        </button>
+                      )}
+                    </div>
+                  )}
 
                   <div className="overflow-x-auto">
                     <table className="w-full min-w-[900px] text-sm">
