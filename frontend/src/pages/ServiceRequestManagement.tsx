@@ -79,7 +79,7 @@ type Item = {
     };
   };
   assignee?: Officer;
-  creator: Officer;
+  creator?: Officer;
   events?: {
     serviceRequestEventId: string;
     eventType: string;
@@ -224,6 +224,7 @@ export function ServiceRequestDashboard() {
     priority: searchParams.get("priority") || "",
     category: searchParams.get("category") || defaultCategory,
     assignedTo: searchParams.get("assignedTo") || "",
+    sort: searchParams.get("sort") || "NEWEST",
     scope: searchParams.get("scope") || "",
     customerId: searchParams.get("customerId") || "",
     page: searchParams.get("page") || "1",
@@ -327,7 +328,7 @@ export function ServiceRequestDashboard() {
           )}
         </div>
       }>
-        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-6">
+        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-7">
           <input
             className={input}
             placeholder="Request no., account or subject"
@@ -364,6 +365,10 @@ export function ServiceRequestDashboard() {
                 {officer.firstName} {officer.lastName}
               </option>
             ))}
+          </SearchableSelect>
+          <SearchableSelect className={input} value={filters.sort} onChange={(e) => updateFilter("sort", e.target.value)}>
+            <option value="NEWEST">Newest first</option>
+            <option value="OLDEST">Oldest first</option>
           </SearchableSelect>
         </div>
       </Card>
@@ -416,7 +421,7 @@ export function ServiceRequestDashboard() {
                             {item.requestNumber}
                           </div>
                           <div className="text-xs text-slate-500">
-                            {pretty(item.requestType)}
+                            {pretty(item.requestType)} · {new Date(item.createdAt).toLocaleDateString("en-KE")}
                           </div>
                         </td>
                         <td className="px-3 py-3">
@@ -921,6 +926,7 @@ export function ComplaintManagement() {
     priority: searchParams.get("priority") || "",
     category: searchParams.get("category") || "",
     assignedTo: searchParams.get("assignedTo") || "",
+    sort: searchParams.get("sort") || "NEWEST",
     page: searchParams.get("page") || "1",
     take: searchParams.get("take") || "50",
   };
@@ -1017,12 +1023,13 @@ export function ComplaintManagement() {
       <SweetAlertToast message={success} type="success" />
 
       <Card title={<div className="flex items-center justify-between"><span>Find complaints</span><span className="rounded-full bg-violet-50 px-3 py-1 text-xs font-bold text-violet-700">Complaints only</span></div>}>
-        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
+        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-6">
           <input className={input} value={filters.q} onChange={(e) => updateFilter("q", e.target.value)} placeholder="Complaint no., customer, account or issue" />
           <SearchableSelect className={input} value={filters.status} onChange={(e) => updateFilter("status", e.target.value)}><option value="">All statuses</option>{statuses.map((status) => <option key={status}>{status}</option>)}</SearchableSelect>
           <SearchableSelect className={input} value={filters.priority} onChange={(e) => updateFilter("priority", e.target.value)}><option value="">All priorities</option>{["LOW", "MEDIUM", "HIGH", "URGENT"].map((priority) => <option key={priority}>{priority}</option>)}</SearchableSelect>
           <SearchableSelect className={input} value={filters.category} onChange={(e) => updateFilter("category", e.target.value)}><option value="">All categories</option>{categories.map((category) => <option key={category}>{category}</option>)}</SearchableSelect>
           <SearchableSelect className={input} value={filters.assignedTo} onChange={(e) => updateFilter("assignedTo", e.target.value)}><option value="">All assignees</option><option value="UNASSIGNED">Unassigned only</option>{officers.map((officer) => <option key={officer.userId} value={officer.userId}>{officer.firstName} {officer.lastName}</option>)}</SearchableSelect>
+          <SearchableSelect className={input} value={filters.sort} onChange={(e) => updateFilter("sort", e.target.value)}><option value="NEWEST">Newest first</option><option value="OLDEST">Oldest first</option></SearchableSelect>
         </div>
       </Card>
 
@@ -1245,7 +1252,7 @@ export function ServiceRequestReview() {
                 {[
                   ["Category", pretty(request.category)],
                   ["Assigned to", request.assignee ? `${request.assignee.firstName} ${request.assignee.lastName}` : "Unassigned"],
-                  ["Registered by", `${request.creator.firstName} ${request.creator.lastName}`],
+                  ["Registered by", request.creator ? `${request.creator.firstName || ""} ${request.creator.lastName || ""}`.trim() || request.creator.username : "Imported / system record"],
                 ].map(([label, value]) => (
                   <div key={label} className="rounded-xl border border-slate-100 bg-slate-50 px-4 py-3">
                     <div className="text-[11px] font-bold uppercase tracking-wide text-slate-400">{label}</div>

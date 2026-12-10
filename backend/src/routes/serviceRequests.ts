@@ -131,6 +131,7 @@ serviceRequestsRouter.get("/", canView, async (req, res) => {
   const take = Math.min(500, Math.max(10, Number(req.query.take) || 25));
   const q = String(req.query.q ?? "").trim();
   const scope = String(req.query.scope ?? "").toUpperCase();
+  const dateOrder = String(req.query.sort ?? "NEWEST").toUpperCase() === "OLDEST" ? "asc" as const : "desc" as const;
   const activeStatuses = ["OPEN", "ASSIGNED", "IN_PROGRESS", "PENDING_CUSTOMER"];
   const where: Prisma.ServiceRequestWhereInput = {
     ...(q ? { OR: [
@@ -164,9 +165,8 @@ serviceRequestsRouter.get("/", canView, async (req, res) => {
       where,
       include: requestInclude,
       orderBy: [
-        { account: { property: { serviceArea: { areaName: "asc" } } } },
-        { priority: "desc" },
-        { createdAt: "desc" },
+        { createdAt: dateOrder },
+        { serviceRequestId: dateOrder },
       ],
       skip: (page - 1) * take,
       take,
