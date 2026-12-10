@@ -357,27 +357,123 @@ serviceRequestsRouter.post("/", canCreate, async (req, res) => {
   res.status(201).json(created);
 });
 
-serviceRequestsRouter.patch("/:id/assign", canAssign, async (req, res) => {
+serviceRequestsRouter.patch("/:id/assign", canAssign, (req, res, next) => {
+  void (async () => {
   const requestId = id.safeParse(req.params.id);
   const parsed = z.object({ assigneeId: id.nullable(), comments: z.string().trim().max(1000).optional() }).safeParse(req.body);
   if (!requestId.success || !parsed.success) return res.status(400).json({ error: "Invalid assignment" });
   const current = await prisma.serviceRequest.findUnique({ where: { serviceRequestId: requestId.data } });
   if (!current) return res.status(404).json({ error: "Service request not found" });
-  if (["CLOSED", "CANCELLED"].includes(current.status)) return res.status(400).json({ error: "Closed requests cannot be reassigned" });
+  if (["RESOLVED", "CLOSED", "CANCELLED"].includes(current.status)) return res.status(400).json({ error: "Completed requests cannot be reassigned" });
+  let fieldOfficerId: bigint | null = null;
   if (parsed.data.assigneeId) {
     const assignee = await prisma.user.findFirst({
-      where: { userId: parsed.data.assigneeId, status: "ACTIVE", userType: { in: ["STAFF", "SYSTEM"] } },
-      select: { userId: true },
+      where: {
+        userId: parsed.data.assigneeId,
+        status: "ACTIVE",
+        userType: { in: ["STAFF", "SYSTEM"] },
+        fieldOfficer: { is: { status: "ACTIVE" } },
+      },
+      select: { userId: true, fieldOfficer: { select: { fieldOfficerId: true } } },
     });
-    if (!assignee) return res.status(400).json({ error: "Select an active staff user" });
+    if (!assignee?.fieldOfficer) return res.status(400).json({ error: "Select an active field officer" });
+    fieldOfficerId = assignee.fieldOfficer.fieldOfficerId;
   }
-  const nextStatus = parsed.data.assigneeId ? (current.status === "OPEN" ? "ASSIGNED" : current.status) : "OPEN";
+  const target = await prisma.$queryRaw<Array<{ propertyId: bigint; zoneId: bigint }>>`
+    SELECT ca.property_id AS "propertyId", p.zone_id AS "zoneId"
+    FROM aquaflow.customer_accounts ca
+    JOIN aquaflow.properties p ON p.property_id = ca.property_id
+    WHERE ca.account_id = ${current.accountId}`;
+  if (fieldOfficerId && !target[0]) {
+    return res.status(409).json({ error: "This request needs a customer property and zone before field work can be dispatched" });
+  }
+  const workOrderTypeCode = (() => {
+    const text = `${current.category} ${current.subject}`.toUpperCase();
+    if (text.includes("LEAK") || text.includes("BURST")) return "LEAK_REPAIR";
+    if (text.includes("METER")) return "METER_INSPECTION";
+    if (text.includes("QUALITY")) return "WATER_QUALITY";
+    if (text.includes("PRESSURE") || text.includes("NO WATER") || text.includes("SUPPLY")) return "LOW_PRESSURE";
+    return "GENERAL_MAINTENANCE";
+  })();
+  const workOrderPriority = ({ LOW: "LOW", MEDIUM: "NORMAL", HIGH: "HIGH", URGENT: "EMERGENCY" } as const)[current.priority as "LOW" | "MEDIUM" | "HIGH" | "URGENT"] ?? "NORMAL";
+  const nextStatus = parsed.data.assigneeId ? "ASSIGNED" : "OPEN";
   const updated = await prisma.$transaction(async (tx) => {
     const record = await tx.serviceRequest.update({ where: { serviceRequestId: requestId.data }, data: { assignedTo: parsed.data.assigneeId, status: nextStatus } });
     await tx.serviceRequestEvent.create({ data: { serviceRequestId: requestId.data, eventType: "ASSIGNED", oldStatus: current.status, newStatus: nextStatus, comments: parsed.data.comments, performedBy: BigInt(req.user!.userId) } });
+    const linked = await tx.$queryRaw<Array<{ workOrderId: bigint; status: string; workOrderNumber: string }>>`
+      SELECT work_order_id AS "workOrderId", status, work_order_number AS "workOrderNumber"
+      FROM aquaflow.work_orders
+      WHERE service_request_id = ${requestId.data}
+        AND status IN ('CREATED','ASSIGNED','ACCEPTED','IN_PROGRESS','REOPENED','ESCALATED')
+      ORDER BY created_at DESC, work_order_id DESC
+      LIMIT 1
+      FOR UPDATE`;
+    let workOrder = linked[0];
+    if (!fieldOfficerId) {
+      if (workOrder) {
+        await tx.$executeRaw`
+          UPDATE aquaflow.work_order_assignments
+          SET status = 'CANCELLED'
+          WHERE work_order_id = ${workOrder.workOrderId} AND status IN ('ASSIGNED','ACCEPTED')`;
+        await tx.$executeRaw`
+          UPDATE aquaflow.work_orders SET status = 'CREATED', updated_at = CURRENT_TIMESTAMP
+          WHERE work_order_id = ${workOrder.workOrderId}`;
+        await tx.$executeRaw`
+          INSERT INTO aquaflow.work_order_updates (work_order_id, previous_status, new_status, notes)
+          VALUES (${workOrder.workOrderId}, ${workOrder.status}, 'CREATED', ${parsed.data.comments || "Officer assignment removed from the service request"})`;
+      }
+      return record;
+    }
+    if (!workOrder) {
+      const types = await tx.$queryRaw<Array<{ workOrderTypeId: bigint }>>`
+        SELECT work_order_type_id AS "workOrderTypeId"
+        FROM aquaflow.work_order_types
+        WHERE type_code IN (${workOrderTypeCode}, 'GENERAL_MAINTENANCE') AND status = 'ACTIVE'
+        ORDER BY CASE WHEN type_code = ${workOrderTypeCode} THEN 0 ELSE 1 END
+        LIMIT 1`;
+      if (!types[0]) throw Object.assign(new Error("No active work-order type is configured for this request"), { status: 409 });
+      const workOrderNumber = `WO-${new Date().getFullYear()}-${Date.now().toString().slice(-9)}`;
+      const rows = await tx.$queryRaw<Array<{ workOrderId: bigint; status: string; workOrderNumber: string }>>`
+        INSERT INTO aquaflow.work_orders
+          (work_order_number, work_order_type_id, account_id, property_id, zone_id,
+           service_request_id, source_type, source_reference, priority, description,
+           due_date, status, created_by)
+        VALUES
+          (${workOrderNumber}, ${types[0].workOrderTypeId}, ${current.accountId}, ${target[0].propertyId}, ${target[0].zoneId},
+           ${requestId.data}, ${current.requestType === "COMPLAINT" ? "COMPLAINT" : "SERVICE_REQUEST"}, ${current.requestNumber},
+           ${workOrderPriority}, ${current.description}, ${current.dueAt}, 'ASSIGNED', ${BigInt(req.user!.userId)})
+        RETURNING work_order_id AS "workOrderId", status, work_order_number AS "workOrderNumber"`;
+      const createdWorkOrder = rows[0];
+      if (!createdWorkOrder) throw Object.assign(new Error("The field work order could not be created"), { status: 500 });
+      workOrder = createdWorkOrder;
+      await tx.serviceRequestEvent.create({ data: {
+        serviceRequestId: requestId.data,
+        eventType: "WORK_ORDER_CREATED",
+        oldStatus: nextStatus,
+        newStatus: nextStatus,
+        comments: `${createdWorkOrder.workOrderNumber} created and dispatched automatically`,
+        performedBy: BigInt(req.user!.userId),
+      } });
+    } else {
+      await tx.$executeRaw`
+        UPDATE aquaflow.work_order_assignments
+        SET status = 'CANCELLED'
+        WHERE work_order_id = ${workOrder.workOrderId} AND status IN ('ASSIGNED','ACCEPTED')`;
+      await tx.$executeRaw`
+        UPDATE aquaflow.work_orders SET status = 'ASSIGNED', updated_at = CURRENT_TIMESTAMP
+        WHERE work_order_id = ${workOrder.workOrderId}`;
+    }
+    if (!workOrder) throw Object.assign(new Error("The field work order could not be dispatched"), { status: 500 });
+    await tx.$executeRaw`
+      INSERT INTO aquaflow.work_order_assignments (work_order_id, field_officer_id, assigned_by, status)
+      VALUES (${workOrder.workOrderId}, ${fieldOfficerId}, ${BigInt(req.user!.userId)}, 'ASSIGNED')`;
+    await tx.$executeRaw`
+      INSERT INTO aquaflow.work_order_updates (work_order_id, field_officer_id, previous_status, new_status, notes)
+      VALUES (${workOrder.workOrderId}, ${fieldOfficerId}, ${workOrder.status}, 'ASSIGNED', ${parsed.data.comments || "Dispatched from the service request"})`;
     return record;
   });
-  res.json(updated);
+    res.json({ ...updated, fieldWorkDispatched: Boolean(fieldOfficerId) });
+  })().catch(next);
 });
 
 serviceRequestsRouter.patch("/:id/status", canResolve, async (req, res) => {

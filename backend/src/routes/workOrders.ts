@@ -1309,7 +1309,8 @@ workOrdersRouter.patch("/:id/verify", canVerify, async (req, res) => {
   const workOrderId = id.safeParse(req.params.id);
   const parsed = verifyInput.safeParse(req.body);
   if (!workOrderId.success || !parsed.success) return res.status(400).json({ error: parsed.success ? "Invalid work order id" : parsed.error.issues[0].message });
-  const rows = await prisma.$queryRaw<any[]>`SELECT status FROM aquaflow.work_orders WHERE work_order_id = ${workOrderId.data}`;
+  const rows = await prisma.$queryRaw<any[]>`
+    SELECT status, service_request_id FROM aquaflow.work_orders WHERE work_order_id = ${workOrderId.data}`;
   if (!rows[0]) return res.status(404).json({ error: "Work order not found" });
   if (rows[0].status !== "COMPLETED") return res.status(409).json({ error: "Only a completed work order can be verified or returned" });
   const nextStatus = parsed.data.decision === "VERIFY" ? "VERIFIED" : "REOPENED";
@@ -1325,6 +1326,30 @@ workOrdersRouter.patch("/:id/verify", canVerify, async (req, res) => {
     await tx.$executeRaw`
       INSERT INTO aquaflow.work_order_updates (work_order_id, previous_status, new_status, notes)
       VALUES (${workOrderId.data}, 'COMPLETED', ${nextStatus}, ${parsed.data.notes})`;
+    if (rows[0].service_request_id) {
+      const request = await tx.serviceRequest.findUnique({
+        where: { serviceRequestId: rows[0].service_request_id },
+      });
+      if (request && !["CLOSED", "CANCELLED"].includes(request.status)) {
+        const requestStatus = nextStatus === "VERIFIED" ? "RESOLVED" : "IN_PROGRESS";
+        await tx.serviceRequest.update({
+          where: { serviceRequestId: request.serviceRequestId },
+          data: {
+            status: requestStatus,
+            resolution: nextStatus === "VERIFIED" ? parsed.data.notes : null,
+            resolvedAt: nextStatus === "VERIFIED" ? new Date() : null,
+          },
+        });
+        await tx.serviceRequestEvent.create({ data: {
+          serviceRequestId: request.serviceRequestId,
+          eventType: nextStatus === "VERIFIED" ? "WORK_ORDER_VERIFIED" : "WORK_ORDER_RETURNED",
+          oldStatus: request.status,
+          newStatus: requestStatus,
+          comments: parsed.data.notes,
+          performedBy: userId(req),
+        } });
+      }
+    }
   });
   res.json({ message: nextStatus === "VERIFIED" ? "Work order verified" : "Work order returned to the field" });
 });

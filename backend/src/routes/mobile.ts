@@ -343,17 +343,6 @@ mobileRouter.post("/customer/pay", requireRole("CUSTOMER"), async (req, res, nex
       return res.status(409).json({ error: "Customer account is not active" });
     }
 
-    const outstandingBalance = Number(account.currentBalance);
-    if (!Number.isFinite(outstandingBalance) || outstandingBalance <= 0) {
-      return res.status(409).json({ error: "This account has no outstanding balance" });
-    }
-    if (parsed.data.amount > outstandingBalance) {
-      return res.status(400).json({
-        error: "Payment amount cannot exceed the outstanding balance",
-        outstandingBalance,
-      });
-    }
-
     const row = await initiateMpesaStk({
       account,
       // The typed M-Pesa number is used for this payment only; the profile phone is untouched.
@@ -495,6 +484,64 @@ const customerComplaintSelect = {
   updatedAt: true,
 } as const;
 
+async function complaintsWithCurrentWorkOrderStatus<T extends {
+  serviceRequestId: bigint;
+  status: string;
+  resolution: string | null;
+  resolvedAt: Date | null;
+}>(complaints: T[]): Promise<T[]> {
+  if (!complaints.length) return complaints;
+  const rows = await prisma.$queryRaw<any[]>`
+    SELECT DISTINCT ON (wo.service_request_id)
+      wo.service_request_id AS "serviceRequestId", wo.status,
+      completion_notes AS "completionNotes",
+      COALESCE(verified_at, closed_at, wo.updated_at) AS "statusAt",
+      NULLIF(TRIM(CONCAT(u.first_name, ' ', u.last_name)), '') AS "officerName",
+      COALESCE(fo.phone_number, u.phone_number) AS "officerPhone",
+      fo.officer_type AS "officerType"
+    FROM aquaflow.work_orders wo
+    LEFT JOIN LATERAL (
+      SELECT field_officer_id
+      FROM aquaflow.work_order_assignments
+      WHERE work_order_id=wo.work_order_id
+      ORDER BY assigned_at DESC, assignment_id DESC
+      LIMIT 1
+    ) assignment ON TRUE
+    LEFT JOIN aquaflow.field_officers fo ON fo.field_officer_id=assignment.field_officer_id
+    LEFT JOIN aquaflow.users u ON u.user_id=fo.user_id
+    WHERE wo.service_request_id IN (${Prisma.join(complaints.map((item) => item.serviceRequestId))})
+    ORDER BY wo.service_request_id, wo.created_at DESC, wo.work_order_id DESC`;
+  const workOrderByRequest = new Map(rows.map((row) => [String(row.serviceRequestId), row]));
+  return complaints.map((complaint) => {
+    if (["CLOSED", "CANCELLED"].includes(complaint.status)) return complaint;
+    const workOrder = workOrderByRequest.get(String(complaint.serviceRequestId));
+    if (!workOrder) return complaint;
+    const effectiveStatus = whenWorkOrderStatus(workOrder.status);
+    if (!effectiveStatus) return complaint;
+    return {
+      ...complaint,
+      status: effectiveStatus,
+      assignedOfficer: workOrder.officerName ? {
+        name: workOrder.officerName,
+        phoneNumber: workOrder.officerPhone || null,
+        role: workOrder.officerType || "Field officer",
+      } : null,
+      ...(effectiveStatus === "RESOLVED" ? {
+        resolution: complaint.resolution || workOrder.completionNotes || "Field work verified",
+        resolvedAt: complaint.resolvedAt || workOrder.statusAt,
+      } : {}),
+    } as T;
+  });
+}
+
+function whenWorkOrderStatus(status: string): string | null {
+  if (["VERIFIED", "CLOSED"].includes(status)) return "RESOLVED";
+  if (status === "COMPLETED") return "PENDING_CUSTOMER";
+  if (["IN_PROGRESS", "REOPENED"].includes(status)) return "IN_PROGRESS";
+  if (["ASSIGNED", "ACCEPTED"].includes(status)) return "ASSIGNED";
+  return null;
+}
+
 mobileRouter.get("/customer/complaints", requireRole("CUSTOMER"), async (req, res, next) => {
   try {
     const accountIds = await accessibleAccountIds(req);
@@ -506,7 +553,7 @@ mobileRouter.get("/customer/complaints", requireRole("CUSTOMER"), async (req, re
       select: customerComplaintSelect,
       orderBy: { createdAt: "desc" },
     });
-    res.json({ data: complaints });
+    res.json({ data: await complaintsWithCurrentWorkOrderStatus(complaints) });
   } catch (error) {
     next(error);
   }
@@ -526,7 +573,7 @@ mobileRouter.get("/customer/complaints/:id", requireRole("CUSTOMER"), async (req
       select: customerComplaintSelect,
     });
     if (!complaint) return res.status(404).json({ error: "Complaint not found" });
-    res.json(complaint);
+    res.json((await complaintsWithCurrentWorkOrderStatus([complaint]))[0]);
   } catch (error) {
     next(error);
   }
@@ -1940,7 +1987,8 @@ async function ownedWorkOrder(req: Request, res: Response, workOrderId: bigint) 
   const officer = await activeFieldOfficer(req, res);
   if (!officer) return null;
   const rows = await prisma.$queryRaw<any[]>`
-    SELECT wo.work_order_id, wo.status, a.assignment_id, a.field_officer_id, a.status AS assignment_status
+    SELECT wo.work_order_id, wo.status, wo.service_request_id,
+      a.assignment_id, a.field_officer_id, a.status AS assignment_status
     FROM aquaflow.work_orders wo
     JOIN LATERAL (
       SELECT assignment_id, field_officer_id, status, assigned_at
@@ -2187,6 +2235,26 @@ mobileRouter.patch("/field/work-orders/:id/status", fieldWorkOrderRoles, async (
         VALUES (${workOrderId.data}, ${owned.fieldOfficerId}, ${owned.status}, ${input.data.status}, ${reasonCode}, ${notes})
         RETURNING updated_at AS "updatedAt"`;
       if (input.data.status === "ACCEPTED") await tx.$executeRaw`UPDATE aquaflow.work_order_assignments SET status='ACCEPTED', accepted_at=CURRENT_TIMESTAMP WHERE assignment_id=${owned.assignment_id}`;
+      if (owned.service_request_id && ["IN_PROGRESS", "COMPLETED"].includes(input.data.status)) {
+        const request = await tx.serviceRequest.findUnique({
+          where: { serviceRequestId: owned.service_request_id },
+        });
+        const requestStatus = input.data.status === "COMPLETED" ? "PENDING_CUSTOMER" : "IN_PROGRESS";
+        if (request && !["RESOLVED", "CLOSED", "CANCELLED"].includes(request.status) && request.status !== requestStatus) {
+          await tx.serviceRequest.update({
+            where: { serviceRequestId: request.serviceRequestId },
+            data: { status: requestStatus },
+          });
+          await tx.serviceRequestEvent.create({ data: {
+            serviceRequestId: request.serviceRequestId,
+            eventType: "WORK_ORDER_STATUS_SYNC",
+            oldStatus: request.status,
+            newStatus: requestStatus,
+            comments: notes ?? `Work order moved to ${input.data.status}`,
+            performedBy: BigInt(req.user!.userId),
+          } });
+        }
+      }
       return updates[0];
     });
     res.json({
@@ -2506,6 +2574,25 @@ mobileRouter.post("/field/work-orders/:id/completion/submit", fieldWorkOrderRole
           (work_order_id,field_officer_id,previous_status,new_status,notes)
         VALUES (${workOrderId.data},${owned.fieldOfficerId},'IN_PROGRESS','COMPLETED',
           ${`Job completion submitted: ${completionNotes}`})`;
+      if (owned.service_request_id) {
+        const request = await tx.serviceRequest.findUnique({
+          where: { serviceRequestId: owned.service_request_id },
+        });
+        if (request && !["RESOLVED", "CLOSED", "CANCELLED"].includes(request.status) && request.status !== "PENDING_CUSTOMER") {
+          await tx.serviceRequest.update({
+            where: { serviceRequestId: request.serviceRequestId },
+            data: { status: "PENDING_CUSTOMER" },
+          });
+          await tx.serviceRequestEvent.create({ data: {
+            serviceRequestId: request.serviceRequestId,
+            eventType: "WORK_ORDER_COMPLETED",
+            oldStatus: request.status,
+            newStatus: "PENDING_CUSTOMER",
+            comments: completionNotes,
+            performedBy: BigInt(req.user!.userId),
+          } });
+        }
+      }
     });
     res.json({ workOrderId: workOrderId.data, status: "COMPLETED",
       assignmentStatus: "COMPLETED", completion: await completionDetail(workOrderId.data, true) });

@@ -593,7 +593,9 @@ function ComplaintReviewModal({
         comments: assignmentNote || "Complaint assignment updated",
       });
       setAssignmentNote("");
-      setSuccess("Assignment updated successfully.");
+      setSuccess(assignee
+        ? "Officer assigned and field work dispatched to the mobile app."
+        : "Officer assignment removed.");
       await loadDetail();
       onUpdated();
     } catch (e: any) {
@@ -1320,14 +1322,10 @@ export function ServiceRequestReview() {
                       <div className="mt-1 text-xs text-slate-500">{latest.typeName} · {latest.officerNames || "Unassigned"}</div>
                     </div>
                     <Link to={`/work-orders?workOrderId=${latest.workOrderId}`} className="block w-full rounded-lg bg-aqua-700 px-4 py-2.5 text-center text-sm font-bold text-white hover:bg-aqua-600">View work order</Link>
-                    <div className="grid grid-cols-2 gap-2">
-                      <button type="button" onClick={() => { setWorkOrderCopy(undefined); setWorkOrderOpen(true); }} className="rounded-lg border border-slate-200 px-2 py-2 text-xs font-bold text-aqua-700">Create another</button>
-                      <button type="button" onClick={() => { setWorkOrderCopy(latest); setWorkOrderOpen(true); }} className="rounded-lg border border-slate-200 px-2 py-2 text-xs font-bold text-aqua-700">Copy previous</button>
-                    </div>
+                    <p className="text-xs leading-5 text-slate-500">The officer can accept, start and complete this work in the field app. Those updates automatically update this request and the customer app.</p>
                   </div>;
                 })() : <>
-                  <p className="mb-4 text-sm text-slate-500">Create a linked work order when this request requires an on-site visit.</p>
-                  <button type="button" onClick={() => { setWorkOrderCopy(undefined); setWorkOrderOpen(true); }} className="block w-full rounded-lg bg-aqua-700 px-4 py-2.5 text-center text-sm font-bold text-white hover:bg-aqua-600">Create linked work order</button>
+                  <p className="text-sm leading-6 text-slate-500">Select an active field officer under <strong>Ownership</strong>. Saving the assignment will create and dispatch the field task automatically.</p>
                 </>}
               </Card>
             )}
@@ -1343,7 +1341,13 @@ export function ServiceRequestReview() {
                 </button>
               </Card>
             )}
-            {mayResolve && (
+            {mayResolve && request.linkedWorkOrders?.length ? (
+              <Card title="Automatic progress">
+                <div className="rounded-xl border border-emerald-100 bg-emerald-50 p-3 text-sm leading-6 text-emerald-800">
+                  Status is controlled by the assigned officer's field workflow. Accepting, starting and completing the task updates this request and the customer's app automatically.
+                </div>
+              </Card>
+            ) : mayResolve && (
               <Card title="Progress and resolution">
                 <div className="space-y-3">
                   <label className="block text-sm font-medium text-slate-700">
