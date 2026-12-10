@@ -949,6 +949,7 @@ readingsRouter.get("/worklist", worklistViewAccess, async (req, res, next) => {
     ).map((value) => BigInt(value));
     const readingScope = {
       readingCycleId: { in: coverageCycleIds },
+      approvalStatus: { not: "REJECTED" },
       OR: [
         ...(worklistAccountIds.length ? [{ accountId: { in: worklistAccountIds } }] : []),
         ...(historicalMeterIds.length ? [{ meterId: { in: historicalMeterIds } }] : []),
@@ -1003,6 +1004,7 @@ readingsRouter.get("/worklist", worklistViewAccess, async (req, res, next) => {
       ? await prisma.meterReading.findMany({
           where: {
             readingCycleId: missedCycle.readingCycleId,
+            approvalStatus: { not: "REJECTED" },
             OR: [
               ...(worklistAccountIds.length ? [{ accountId: { in: worklistAccountIds } }] : []),
               ...(historicalMeterIds.length ? [{ meterId: { in: historicalMeterIds } }] : []),

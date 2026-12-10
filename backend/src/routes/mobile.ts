@@ -1857,8 +1857,37 @@ mobileRouter.get(
         });
       }
 
+      // A route can be carried into another open cycle in the same period group.
+      // Show only the newest assignment for that route/group so dashboard totals
+      // do not count the same route and meters more than once.
+      const seenRouteScopes = new Set<string>();
+      const currentRouteAssignments = officer.routeAssignments.filter((assignment) => {
+        const scope = `${assignment.routeId}:${assignment.cycle.billingPeriodGroupId ?? assignment.readingCycleId}`;
+        if (seenRouteScopes.has(scope)) return false;
+        seenRouteScopes.add(scope);
+        return true;
+      });
+      const periodGroupIds = Array.from(new Set(currentRouteAssignments.flatMap((assignment) =>
+        assignment.cycle.billingPeriodGroupId ? [assignment.cycle.billingPeriodGroupId.toString()] : [],
+      ))).map((value) => BigInt(value));
+      const periodGroupCycles = periodGroupIds.length
+        ? await prisma.readingCycle.findMany({
+            where: {
+              billingPeriodGroupId: { in: periodGroupIds },
+              NOT: { cycleCode: { startsWith: "MR-BASE-" } },
+            },
+            select: { readingCycleId: true, billingPeriodGroupId: true },
+          })
+        : [];
+      const cycleIdsByPeriodGroup = new Map<string, bigint[]>();
+      periodGroupCycles.forEach((cycle) => {
+        if (!cycle.billingPeriodGroupId) return;
+        const key = cycle.billingPeriodGroupId.toString();
+        cycleIdsByPeriodGroup.set(key, [...(cycleIdsByPeriodGroup.get(key) ?? []), cycle.readingCycleId]);
+      });
+
       const assignments = await Promise.all(
-        officer.routeAssignments.map(async (assignment) => {
+        currentRouteAssignments.map(async (assignment) => {
           const accountRoute = {
             OR: [
               { routeId: assignment.routeId },
@@ -1871,7 +1900,7 @@ mobileRouter.get(
               removalDate: null,
               accountId: { not: null },
               meter: {
-                status: { in: ["ACTIVE", ...LEGACY_READABLE_METER_STATUSES] },
+                status: { in: ["ACTIVE", "DISCONNECTED", ...LEGACY_READABLE_METER_STATUSES] },
               },
               account: {
                 accountStatus: { in: [...READING_ACCOUNT_STATUSES] },
@@ -1881,33 +1910,62 @@ mobileRouter.get(
             include: { meter: true },
           });
           const readableAssignments = resolveReadableAssignments(meterAssignments);
-          const readableMeterIds = readableAssignments.map((item) => item.meterId);
-          const [captured, pending, exceptions] = await Promise.all([
-            prisma.meterReading.count({
-              where: {
-                readingCycleId: assignment.readingCycleId,
-                fieldOfficerId: officer.fieldOfficerId,
-                meterId: { in: readableMeterIds },
-              },
-            }),
-            prisma.meterReading.count({
-              where: {
-                readingCycleId: assignment.readingCycleId,
-                fieldOfficerId: officer.fieldOfficerId,
-                approvalStatus: "PENDING",
-                meterId: { in: readableMeterIds },
-              },
-            }),
-            prisma.meterReading.count({
-              where: {
-                readingCycleId: assignment.readingCycleId,
-                fieldOfficerId: officer.fieldOfficerId,
-                abnormalFlag: true,
-                meterId: { in: readableMeterIds },
-              },
-            }),
-          ]);
           const meters = readableAssignments.length;
+          if (!meters) {
+            return {
+              routeAssignmentId: assignment.routeAssignmentId,
+              status: assignment.status,
+              cycle: assignment.cycle,
+              route: assignment.route,
+              meters: 0,
+              captured: 0,
+              unread: 0,
+              pendingApproval: 0,
+              exceptions: 0,
+            };
+          }
+          const accountIds = readableAssignments.flatMap((item) => item.accountId ? [item.accountId] : []);
+          const historicalAssignments = await prisma.meterAssignment.findMany({
+            where: { accountId: { in: accountIds } },
+            select: { accountId: true, meterId: true },
+          });
+          const accountByMeterId = new Map(historicalAssignments.flatMap((item) =>
+            item.accountId ? [[item.meterId.toString(), item.accountId.toString()] as const] : [],
+          ));
+          const historicalMeterIds = Array.from(new Set(historicalAssignments.map((item) => item.meterId.toString())))
+            .map((value) => BigInt(value));
+          const coverageCycleIds = assignment.cycle.billingPeriodGroupId
+            ? cycleIdsByPeriodGroup.get(assignment.cycle.billingPeriodGroupId.toString()) ?? [assignment.readingCycleId]
+            : [assignment.readingCycleId];
+          const readings = await prisma.meterReading.findMany({
+            where: {
+              readingCycleId: { in: coverageCycleIds },
+              approvalStatus: { not: "REJECTED" },
+              OR: [
+                { accountId: { in: accountIds } },
+                { meterId: { in: historicalMeterIds } },
+              ],
+            },
+            select: { accountId: true, meterId: true, approvalStatus: true, abnormalFlag: true },
+          });
+          const accountKey = (item: { accountId?: bigint | null; meterId: bigint }) =>
+            item.accountId?.toString() ?? accountByMeterId.get(item.meterId.toString());
+          const capturedAccounts = new Set(readings.flatMap((reading) => {
+            const key = accountKey(reading);
+            return key ? [key] : [];
+          }));
+          const pendingAccounts = new Set(readings.flatMap((reading) => {
+            const key = reading.approvalStatus === "PENDING" ? accountKey(reading) : undefined;
+            return key ? [key] : [];
+          }));
+          const exceptionAccounts = new Set(readings.flatMap((reading) => {
+            const key = reading.abnormalFlag ? accountKey(reading) : undefined;
+            return key ? [key] : [];
+          }));
+          const captured = readableAssignments.filter((item) => {
+            const key = accountKey(item);
+            return Boolean(key && capturedAccounts.has(key));
+          }).length;
           return {
             routeAssignmentId: assignment.routeAssignmentId,
             status: assignment.status,
@@ -1916,8 +1974,8 @@ mobileRouter.get(
             meters,
             captured,
             unread: Math.max(0, meters - captured),
-            pendingApproval: pending,
-            exceptions,
+            pendingApproval: pendingAccounts.size,
+            exceptions: exceptionAccounts.size,
           };
         }),
       );
