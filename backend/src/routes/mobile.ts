@@ -1857,16 +1857,17 @@ mobileRouter.get(
         });
       }
 
-      // A route can be carried into another open cycle in the same period group.
-      // Show only the newest assignment for that route/group so dashboard totals
-      // do not count the same route and meters more than once.
-      const seenRouteScopes = new Set<string>();
-      const currentRouteAssignments = officer.routeAssignments.filter((assignment) => {
-        const scope = `${assignment.routeId}:${assignment.cycle.billingPeriodGroupId ?? assignment.readingCycleId}`;
-        if (seenRouteScopes.has(scope)) return false;
-        seenRouteScopes.add(scope);
-        return true;
-      });
+      // The web worklist is scoped to one selected open cycle. Do the same on
+      // mobile: never add assignments from another open period/cycle into the
+      // dashboard totals. The selected cycle's period group is used below only
+      // to determine whether each account has already been read.
+      const currentCycle = [...officer.routeAssignments].sort((left, right) =>
+        right.cycle.startDate.getTime() - left.cycle.startDate.getTime() ||
+        (right.readingCycleId > left.readingCycleId ? 1 : right.readingCycleId < left.readingCycleId ? -1 : 0),
+      )[0]?.cycle;
+      const currentRouteAssignments = currentCycle
+        ? officer.routeAssignments.filter((assignment) => assignment.readingCycleId === currentCycle.readingCycleId)
+        : [];
       const periodGroupIds = Array.from(new Set(currentRouteAssignments.flatMap((assignment) =>
         assignment.cycle.billingPeriodGroupId ? [assignment.cycle.billingPeriodGroupId.toString()] : [],
       ))).map((value) => BigInt(value));
