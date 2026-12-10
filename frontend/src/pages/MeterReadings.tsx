@@ -4579,6 +4579,11 @@ export function ReadingWorklist() {
                       </div>
                     ) : canCaptureReadings ? (
                       <div className="w-36">
+                        {a.rejectedReading && (
+                          <div className="mb-1 text-[10px] font-bold text-red-600" title={a.rejectedReading.approvalComments || "The previous submission was rejected"}>
+                            Correction required
+                          </div>
+                        )}
                         <input
                           type="number"
                           min={previousReadingFor(a)}
@@ -4629,6 +4634,11 @@ export function ReadingWorklist() {
                       )
                     ) : a.cycleReading ? (
                       <Badge value={a.cycleReading.approvalStatus} />
+                    ) : a.rejectedReading ? (
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-red-50 px-2.5 py-1 text-xs font-bold text-red-700 ring-1 ring-inset ring-red-200">
+                        <span className="h-1.5 w-1.5 rounded-full bg-red-500" />
+                        Rejected · recapture
+                      </span>
                     ) : (
                       <span className="inline-flex items-center gap-1.5 rounded-full bg-orange-50 px-2.5 py-1 text-xs font-bold text-orange-700 ring-1 ring-inset ring-orange-200">
                         <span className="h-1.5 w-1.5 rounded-full bg-orange-500" />

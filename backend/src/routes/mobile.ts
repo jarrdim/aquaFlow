@@ -1894,6 +1894,21 @@ mobileRouter.get(
               { property: { routeId: assignment.routeId } },
             ],
           };
+          const coverageCycleIds = assignment.cycle.billingPeriodGroupId
+            ? cycleIdsByPeriodGroup.get(assignment.cycle.billingPeriodGroupId.toString()) ?? [assignment.readingCycleId]
+            : [assignment.readingCycleId];
+          const rejectedReworkRows = await prisma.meterReading.findMany({
+            where: {
+              readingCycleId: { in: coverageCycleIds },
+              approvalStatus: "REJECTED",
+              accountId: { not: null },
+            },
+            select: { accountId: true },
+            distinct: ["accountId"],
+          });
+          const rejectedReworkAccountIds = rejectedReworkRows.flatMap((reading) =>
+            reading.accountId ? [reading.accountId] : [],
+          );
           const meterAssignments = await prisma.meterAssignment.findMany({
             where: {
               assignmentStatus: "ACTIVE",
@@ -1903,8 +1918,15 @@ mobileRouter.get(
                 status: { in: ["ACTIVE", "DISCONNECTED", ...LEGACY_READABLE_METER_STATUSES] },
               },
               account: {
-                accountStatus: { in: [...READING_ACCOUNT_STATUSES] },
-                ...accountRoute,
+                AND: [
+                  {
+                    OR: [
+                      { accountStatus: { in: [...READING_ACCOUNT_STATUSES] } },
+                      ...(rejectedReworkAccountIds.length ? [{ accountId: { in: rejectedReworkAccountIds } }] : []),
+                    ],
+                  },
+                  accountRoute,
+                ],
               },
             },
             include: { meter: true },
@@ -1934,9 +1956,6 @@ mobileRouter.get(
           ));
           const historicalMeterIds = Array.from(new Set(historicalAssignments.map((item) => item.meterId.toString())))
             .map((value) => BigInt(value));
-          const coverageCycleIds = assignment.cycle.billingPeriodGroupId
-            ? cycleIdsByPeriodGroup.get(assignment.cycle.billingPeriodGroupId.toString()) ?? [assignment.readingCycleId]
-            : [assignment.readingCycleId];
           const readings = await prisma.meterReading.findMany({
             where: {
               readingCycleId: { in: coverageCycleIds },

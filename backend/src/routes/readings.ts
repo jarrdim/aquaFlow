@@ -156,10 +156,16 @@ async function getEligibleAssignments(
   allowedRouteIds?: bigint[],
   accountIds?: bigint[],
   includeDetails = true,
+  rejectedReworkAccountIds: bigint[] = [],
 ): Promise<any[]> {
   void cycleId;
   const accountFilters: Prisma.CustomerAccountWhereInput[] = [
-    { accountStatus: { in: [...READING_ACCOUNT_STATUSES] } },
+    {
+      OR: [
+        { accountStatus: { in: [...READING_ACCOUNT_STATUSES] } },
+        ...(rejectedReworkAccountIds.length ? [{ accountId: { in: rejectedReworkAccountIds } }] : []),
+      ],
+    },
     ...(routeIds?.length
       ? [{
           OR: [
@@ -913,6 +919,30 @@ readingsRouter.get("/worklist", worklistViewAccess, async (req, res, next) => {
       }
     }
     const effectiveSearch = [search, quickSearch].filter(Boolean).join(" ");
+    const rejectedReworkRows = await prisma.meterReading.findMany({
+      where: {
+        readingCycleId: { in: coverageCycleIds },
+        approvalStatus: "REJECTED",
+        accountId: { not: null },
+      },
+      select: {
+        readingId: true,
+        accountId: true,
+        meterId: true,
+        readingCycleId: true,
+        currentReading: true,
+        approvalStatus: true,
+        approvalComments: true,
+      },
+      distinct: ["accountId"],
+      orderBy: [{ readingDate: "desc" }, { readingId: "desc" }],
+    });
+    const rejectedReworkAccountIds = rejectedReworkRows.flatMap((reading) =>
+      reading.accountId ? [reading.accountId] : [],
+    );
+    const rejectedReadingByAccount = new Map(rejectedReworkRows.flatMap((reading) =>
+      reading.accountId ? [[reading.accountId.toString(), reading] as const] : [],
+    ));
     const items = await getEligibleAssignments(
       cycleId,
       routeIds,
@@ -922,6 +952,7 @@ readingsRouter.get("/worklist", worklistViewAccess, async (req, res, next) => {
       allowedRouteIds,
       accountIds,
       !paginated,
+      rejectedReworkAccountIds,
     );
     const meterIds = items.map((assignment) => assignment.meterId);
     const worklistAccountIds = Array.from(
@@ -1120,6 +1151,7 @@ readingsRouter.get("/worklist", worklistViewAccess, async (req, res, next) => {
         cycleReadings: accountReadings,
         unreadCycleIds: coverageCycleIds.filter((selectedCycleId) => !accountReadings.some((reading) => reading.readingCycleId === selectedCycleId)),
         cycleReading: accountReadings[0] ?? null,
+        rejectedReading: rejectedReadingByAccount.get(assignmentAccountKey(a) ?? "") ?? null,
         includesReplacedMeterReading: accountReadings.some((reading) => reading.meterId !== a.meterId),
         missedCycleUnread: Boolean(missedCycle),
         missedCycle: missedCycle ? {
@@ -1154,6 +1186,7 @@ readingsRouter.get("/worklist", worklistViewAccess, async (req, res, next) => {
       cycleReadings: accountReadings,
       unreadCycleIds: coverageCycleIds.filter((selectedCycleId) => !accountReadings.some((reading) => reading.readingCycleId === selectedCycleId)),
       cycleReading: accountReadings[0] ?? null,
+      rejectedReading: rejectedReadingByAccount.get(assignmentAccountKey(a) ?? "") ?? null,
       includesReplacedMeterReading: accountReadings.some((reading) => reading.meterId !== a.meterId),
       missedCycleUnread: Boolean(missedCycle),
       missedCycle: missedCycle
@@ -1184,13 +1217,39 @@ async function capture(input: any, req: any) {
     const existing = await prisma.meterReading.findUnique({ where: { syncId: input.syncId }, include: readingInclude });
     if (existing) return { reading: existing, duplicateSync: true };
   }
-  const [eligibleAssignments, cycle] = await Promise.all([
-    getEligibleAssignments(input.readingCycleId, undefined, undefined, "", input.meterId),
-    prisma.readingCycle.findUnique({
-      where: { readingCycleId: input.readingCycleId },
-      include: { billingPeriodGroup: true },
-    }),
-  ]);
+  const cycle = await prisma.readingCycle.findUnique({
+    where: { readingCycleId: input.readingCycleId },
+    include: { billingPeriodGroup: true },
+  });
+  const reworkCycleIds = cycle?.billingPeriodGroupId
+    ? (await prisma.readingCycle.findMany({
+        where: {
+          billingPeriodGroupId: cycle.billingPeriodGroupId,
+          NOT: { cycleCode: { startsWith: "MR-BASE-" } },
+        },
+        select: { readingCycleId: true },
+      })).map((item) => item.readingCycleId)
+    : [input.readingCycleId];
+  const rejectedRework = await prisma.meterReading.findFirst({
+    where: {
+      meterId: input.meterId,
+      readingCycleId: { in: reworkCycleIds },
+      approvalStatus: "REJECTED",
+    },
+    select: { accountId: true },
+    orderBy: [{ readingDate: "desc" }, { readingId: "desc" }],
+  });
+  const eligibleAssignments = await getEligibleAssignments(
+    input.readingCycleId,
+    undefined,
+    undefined,
+    "",
+    input.meterId,
+    undefined,
+    undefined,
+    true,
+    rejectedRework?.accountId ? [rejectedRework.accountId] : [],
+  );
   if (cycle?.billingPeriodGroup && cycle.billingPeriodGroup.periodEnd < businessToday()) {
     await closeExpiredReadingCycles();
     throw Object.assign(
