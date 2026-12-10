@@ -3125,10 +3125,10 @@ export function ReadingWorklist() {
       });
       setOperationProgress(35);
       const exportItems = (allItems as Row[]).filter((item) => {
-        if (readingStatus === "UNREAD") return !item.cycleReading;
+        if (readingStatus === "UNREAD") return !hasCapturedReading(item);
         if (readingStatus === "MISSED_CLOSED")
-          return !item.cycleReading && item.missedCycleUnread;
-        if (readingStatus === "CAPTURED") return Boolean(item.cycleReading);
+          return !hasCapturedReading(item) && item.missedCycleUnread;
+        if (readingStatus === "CAPTURED") return hasCapturedReading(item);
         return true;
       }).sort((left, right) => {
         const byAccount = String(
@@ -3380,7 +3380,7 @@ export function ReadingWorklist() {
           errors.push("Meter is not eligible for the selected reading cycle");
         if (key && seen.has(key)) errors.push("Duplicate meter in spreadsheet");
         if (key) seen.add(key);
-        if (item?.cycleReading)
+        if (item && hasCapturedReading(item))
           errors.push("A reading already exists for this meter and cycle");
         if (
           !Number.isFinite(currentReading) ||
@@ -3502,6 +3502,16 @@ export function ReadingWorklist() {
         item.meter?.openingReading ??
         0,
     );
+  }
+
+  function hasCapturedReading(item: Row) {
+    return Boolean(item.cycleReading && item.cycleReading.approvalStatus !== "REJECTED");
+  }
+
+  function rejectedReadingFor(item: Row) {
+    return item.cycleReading?.approvalStatus === "REJECTED"
+      ? item.cycleReading
+      : item.rejectedReading;
   }
 
   function inlineReadingIsValid(item: Row) {
@@ -3993,7 +4003,7 @@ export function ReadingWorklist() {
           )}
         </section>
       )}
-      {canCaptureReadings && filteredItems.some((item) => !item.cycleReading) && (
+      {canCaptureReadings && filteredItems.some((item) => !hasCapturedReading(item)) && (
         <div className="fixed bottom-6 right-6 z-50 flex max-w-[calc(100vw-3rem)] items-center gap-4 rounded-2xl border border-emerald-200 bg-white p-3 shadow-[0_20px_60px_-18px_rgba(15,118,110,0.55)]">
           <div className="min-w-0 pl-1">
             <div className="text-sm font-extrabold text-slate-900">
@@ -4555,7 +4565,7 @@ export function ReadingWorklist() {
                           </div>
                         )}
                       </div>
-                    ) : a.cycleReading ? (
+                    ) : hasCapturedReading(a) ? (
                       <div>
                         <span
                           className={`font-extrabold tabular-nums ${
@@ -4579,8 +4589,8 @@ export function ReadingWorklist() {
                       </div>
                     ) : canCaptureReadings ? (
                       <div className="w-36">
-                        {a.rejectedReading && (
-                          <div className="mb-1 text-[10px] font-bold text-red-600" title={a.rejectedReading.approvalComments || "The previous submission was rejected"}>
+                        {rejectedReadingFor(a) && (
+                          <div className="mb-1 text-[10px] font-bold text-red-600" title={rejectedReadingFor(a)?.approvalComments || "The previous submission was rejected"}>
                             Correction required
                           </div>
                         )}
@@ -4632,13 +4642,13 @@ export function ReadingWorklist() {
                           Unread
                         </span>
                       )
-                    ) : a.cycleReading ? (
-                      <Badge value={a.cycleReading.approvalStatus} />
-                    ) : a.rejectedReading ? (
+                    ) : a.cycleReading?.approvalStatus === "REJECTED" || a.rejectedReading ? (
                       <span className="inline-flex items-center gap-1.5 rounded-full bg-red-50 px-2.5 py-1 text-xs font-bold text-red-700 ring-1 ring-inset ring-red-200">
                         <span className="h-1.5 w-1.5 rounded-full bg-red-500" />
                         Rejected · recapture
                       </span>
+                    ) : a.cycleReading ? (
+                      <Badge value={a.cycleReading.approvalStatus} />
                     ) : (
                       <span className="inline-flex items-center gap-1.5 rounded-full bg-orange-50 px-2.5 py-1 text-xs font-bold text-orange-700 ring-1 ring-inset ring-orange-200">
                         <span className="h-1.5 w-1.5 rounded-full bg-orange-500" />
@@ -4654,7 +4664,7 @@ export function ReadingWorklist() {
                       >
                         View readings
                       </Link>
-                    ) : a.cycleReading ? (
+                    ) : hasCapturedReading(a) ? (
                       <div className="flex items-center justify-end gap-2">
                         {a.cycleReading.evidence?.length > 0 && (
                           <button
