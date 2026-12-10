@@ -1127,6 +1127,7 @@ export function ServiceRequestReview() {
   const [photoOpen, setPhotoOpen] = useState(false);
   const [workOrderOpen, setWorkOrderOpen] = useState(false);
   const [workOrderCopy, setWorkOrderCopy] = useState<NonNullable<Item["linkedWorkOrders"]>[number] | undefined>();
+  const [editingAssignment, setEditingAssignment] = useState(false);
 
   const loadRequest = useCallback(async () => {
     setLoading(true);
@@ -1139,6 +1140,7 @@ export function ServiceRequestReview() {
       setRequest(detail);
       setOfficers(staff);
       setAssignee(detail.assignee?.userId || "");
+      setEditingAssignment(false);
       setNextStatus(detail.status === "OPEN" ? "IN_PROGRESS" : detail.status);
       setResolution(detail.resolution || "");
     } catch (e: any) {
@@ -1162,7 +1164,10 @@ export function ServiceRequestReview() {
         comments: comment || "Assignment updated",
       });
       setComment("");
-      setSuccess("Assignment updated successfully.");
+      setEditingAssignment(false);
+      setSuccess(assignee
+        ? "Officer assigned and field work dispatched to the mobile app."
+        : "Officer assignment removed.");
       await loadRequest();
     } catch (e: any) {
       setError(e.message);
@@ -1331,14 +1336,50 @@ export function ServiceRequestReview() {
             )}
             {mayAssign && (
               <Card title="Ownership">
-                <label className="block text-sm font-medium text-slate-700">Responsible staff</label>
-                <SearchableSelect className={`${input} mt-1`} value={assignee} onChange={(e) => setAssignee(e.target.value)}>
-                  <option value="">Leave unassigned</option>
-                  {officers.map((officer) => <option key={officer.userId} value={officer.userId}>{officer.firstName} {officer.lastName}</option>)}
-                </SearchableSelect>
-                <button type="button" disabled={saving} onClick={saveAssignment} className="mt-3 w-full rounded-lg bg-violet-700 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-40">
-                  {saving ? "Saving…" : "Save assignment"}
-                </button>
+                {request.assignee && !editingAssignment ? (
+                  <div className="space-y-3">
+                    <div className={`rounded-xl border p-3 ${request.linkedWorkOrders?.length ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50"}`}>
+                      <div className="flex items-start gap-3">
+                        <span className={`mt-0.5 flex h-8 w-8 items-center justify-center rounded-full text-sm font-black ${request.linkedWorkOrders?.length ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-700"}`}>
+                          {request.linkedWorkOrders?.length ? "✓" : "!"}
+                        </span>
+                        <div>
+                          <div className="text-sm font-bold text-slate-900">{request.assignee.firstName} {request.assignee.lastName}</div>
+                          <div className={`mt-0.5 text-xs font-semibold ${request.linkedWorkOrders?.length ? "text-emerald-700" : "text-amber-700"}`}>
+                            {request.linkedWorkOrders?.length ? "Assigned · Task dispatched to field app" : "Assigned · Field task not yet dispatched"}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                    {request.linkedWorkOrders?.length ? (
+                      <button type="button" onClick={() => setEditingAssignment(true)} className="w-full rounded-lg border border-violet-200 px-4 py-2.5 text-sm font-bold text-violet-700 hover:bg-violet-50">
+                        Change officer
+                      </button>
+                    ) : (
+                      <button type="button" disabled={saving} onClick={saveAssignment} className="w-full rounded-lg bg-violet-700 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-40">
+                        {saving ? "Dispatching…" : "Dispatch task to officer"}
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    <label className="block text-sm font-medium text-slate-700">Responsible field officer</label>
+                    <SearchableSelect className={`${input} mt-1`} value={assignee} onChange={(e) => setAssignee(e.target.value)}>
+                      <option value="">Leave unassigned</option>
+                      {officers.map((officer) => <option key={officer.userId} value={officer.userId}>{officer.firstName} {officer.lastName}</option>)}
+                    </SearchableSelect>
+                    <div className="mt-3 flex gap-2">
+                      {request.assignee && (
+                        <button type="button" disabled={saving} onClick={() => { setAssignee(request.assignee?.userId || ""); setEditingAssignment(false); }} className="flex-1 rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-bold text-slate-600">
+                          Cancel
+                        </button>
+                      )}
+                      <button type="button" disabled={saving || assignee === (request.assignee?.userId || "")} onClick={saveAssignment} className="flex-1 rounded-lg bg-violet-700 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-40">
+                        {saving ? "Saving…" : request.assignee ? "Update officer" : "Assign and dispatch"}
+                      </button>
+                    </div>
+                  </>
+                )}
               </Card>
             )}
             {mayResolve && request.linkedWorkOrders?.length ? (
