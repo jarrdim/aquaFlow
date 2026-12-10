@@ -1,4 +1,5 @@
 export const MOBILE_APP_LAUNCH_NOTIFICATION_TYPE = "MOBILE_APP_LAUNCH";
+export const MOBILE_APP_PLAY_STORE_URL = "https://play.google.com/store/apps/details?id=com.samdamte.app";
 
 export const MOBILE_APP_LAUNCH_SMS_TEMPLATE = `SAMDAMTE WATER SERVICES
 OFFICIAL ANNOUNCEMENT – NEW MOBILE APP
@@ -8,7 +9,7 @@ Dear Valued Customer,
 We are pleased to announce the launch of the Samdamte Mobile App! You can now conveniently view your water bills, check your account balance, make payments and submit complaints directly from your smartphone.
 
 DOWNLOAD THE APP FROM GOOGLE PLAY:
-https://play.google.com/store/apps/details?id=com.samdamte.app
+${MOBILE_APP_PLAY_STORE_URL}
 
 YOUR LOGIN DETAILS:
 Username: [Username]

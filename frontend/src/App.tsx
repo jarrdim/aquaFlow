@@ -25,6 +25,7 @@ import WorkOrderManagement from "./pages/WorkOrderManagement";
 import Customers from "./pages/Customers";
 import NewCustomer from "./pages/NewCustomer";
 import CustomerDetail from "./pages/CustomerDetail";
+import LinkedAccountManagement from "./pages/LinkedAccountManagement";
 import ConnectionDashboard, {
   ConnectionProfile,
   NewConnectionApplication,
@@ -335,6 +336,7 @@ const NAV_ITEMS = [
 
 const CUSTOMER_MENU = [
   ["Manage Customers", "/customers"],
+  ["Linked Accounts", "/customers/linked-accounts"],
   ["Register Customer", "/customers/new"],
 ] as const;
 
@@ -603,6 +605,7 @@ const ROUTE_LABELS = new Map<string, string>([
   ...ADMIN_MENU.map(([label, path]) => [path, label] as const),
   ...SETUP_MENU.map(([label, path]) => [path, label] as const),
   ["/customers", "Customers"],
+  ["/customers/linked-accounts", "Linked Accounts"],
   ["/customers/new", "New Customer"],
 ]);
 
@@ -2047,6 +2050,16 @@ export default function App() {
           <Protected>
             <Shell>
               <Customers />
+            </Shell>
+          </Protected>
+        }
+      />
+      <Route
+        path="/customers/linked-accounts"
+        element={
+          <Protected>
+            <Shell>
+              <LinkedAccountManagement />
             </Shell>
           </Protected>
         }

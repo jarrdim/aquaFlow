@@ -1,5 +1,6 @@
 import { prisma } from "./prisma";
 import { processOne } from "../routes/notifications";
+import { MOBILE_APP_PLAY_STORE_URL } from "./mobileAppLaunch";
 
 type WelcomeSmsInput = {
   applicationId: bigint;
@@ -33,7 +34,7 @@ export async function queueNewCustomerWelcomeSms(input: WelcomeSmsInput) {
       ? ` For assistance, call ${settings.phoneNumber.trim()}.`
       : "";
     const greetingName = input.customerName.trim() || "Customer";
-    const message = `Welcome to ${utilityName}, ${greetingName}. Your water account number is ${input.accountNumber}. Pay via M-Pesa PayBill ${paybill} and use ${input.accountNumber} as the account number. Keep this number for payments, statements and service enquiries.${support} Thank you for choosing ${utilityName}. Water is life.`;
+    const message = `Welcome to ${utilityName}, ${greetingName}. Your water account number is ${input.accountNumber}. Pay via M-Pesa PayBill ${paybill} and use ${input.accountNumber} as the account number. Download the Samdamte Mobile App to view bills, make payments and request support: ${MOBILE_APP_PLAY_STORE_URL}.${support} Thank you for choosing ${utilityName}. Water is life.`;
 
     const notification = await prisma.notification.create({
       data: {
@@ -50,6 +51,7 @@ export async function queueNewCustomerWelcomeSms(input: WelcomeSmsInput) {
           connectionApplicationId: String(input.applicationId),
           accountNumber: input.accountNumber,
           paybill,
+          mobileAppUrl: MOBILE_APP_PLAY_STORE_URL,
         },
       },
     });
