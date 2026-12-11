@@ -307,7 +307,22 @@ mobileRouter.post("/customer/meter-readings", requireRole("CUSTOMER"), async (re
         evidence: { create: { evidenceType: "METER_PHOTO", fileName: data.photoName, mimeType, content: data.photoEvidence } },
         events: { create: { eventType: "CUSTOMER_SUBMITTED", remarks: data.notes, performedBy: credentialId, metadata: { source: "CUSTOMER_APP" } } },
       } });
-      await tx.meterEvent.create({ data: { meterId: meter.meterId, assignmentId: assignment.assignmentId, eventType: "CUSTOMER_READING_SUBMITTED", reading: data.currentReading, remarks: data.notes, gpsLatitude: data.gpsLatitude, gpsLongitude: data.gpsLongitude, performedBy: credentialId, metadata: { readingId: created.readingId.toString(), cycleId: cycle.readingCycleId.toString() } } });
+      await tx.meterEvent.create({ data: {
+        meterId: meter.meterId,
+        assignmentId: assignment.assignmentId,
+        eventType: "READING_CAPTURED",
+        reading: data.currentReading,
+        remarks: data.notes,
+        gpsLatitude: data.gpsLatitude,
+        gpsLongitude: data.gpsLongitude,
+        performedBy: credentialId,
+        metadata: {
+          readingId: created.readingId.toString(),
+          cycleId: cycle.readingCycleId.toString(),
+          source: "CUSTOMER_APP",
+          submissionId: data.submissionId,
+        },
+      } });
       return created;
     });
     res.status(201).json({ status: "PENDING", readingId: reading.readingId });
