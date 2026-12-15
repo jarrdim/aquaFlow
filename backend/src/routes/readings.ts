@@ -1872,19 +1872,63 @@ readingsRouter.get("/dashboard/summary", async (req, res, next) => {
     const eligible = cycleId ? await getEligibleAssignments(cycleId, undefined, zoneId) : [];
     const meterIds = eligible.map((a) => a.meterId);
     const readingWhere = cycleId ? { readingCycleId: cycleId, ...(meterIds.length ? { meterId: { in: meterIds } } : zoneId ? { meterId: -1n } : {}) } : undefined;
-    const [readings, recent] = cycleId && readingWhere ? await Promise.all([
+    const trendCycles = await prisma.readingCycle.findMany({
+      where: { status: { not: "PLANNED" } },
+      select: { readingCycleId: true, cycleName: true, startDate: true, endDate: true, status: true },
+      orderBy: [{ endDate: "desc" }, { readingCycleId: "desc" }],
+      take: 6,
+    });
+    const trendCycleIds = trendCycles.map((item) => item.readingCycleId);
+    const [readings, recent, trendAggregates] = await Promise.all([
+      cycleId && readingWhere ?
       prisma.meterReading.findMany({
         where: readingWhere,
-        select: { meterId: true, approvalStatus: true, abnormalFlag: true },
-      }),
+        select: { meterId: true, approvalStatus: true, abnormalFlag: true, consumption: true, readingType: true },
+      }) : Promise.resolve([]),
+      cycleId && readingWhere ?
       prisma.meterReading.findMany({
         where: readingWhere,
         include: { meter: true, account: { include: { customer: true } }, fieldOfficer: { include: { user: true } } },
         orderBy: { readingDate: "desc" },
         take: 8,
-      }),
-    ]) : [[], []];
+      }) : Promise.resolve([]),
+      trendCycleIds.length ? prisma.meterReading.groupBy({
+        by: ["readingCycleId"],
+        where: { readingCycleId: { in: trendCycleIds }, approvalStatus: "APPROVED" },
+        _sum: { consumption: true },
+        _avg: { consumption: true },
+        _max: { consumption: true },
+        _count: { _all: true },
+      }) : Promise.resolve([]),
+    ]);
     const readIds = new Set(readings.map((r) => r.meterId.toString()));
+    const approvedConsumption = readings.filter((r) => r.approvalStatus === "APPROVED");
+    const totalConsumption = approvedConsumption.reduce((sum, row) => sum + Number(row.consumption), 0);
+    const consumptionByType = approvedConsumption.reduce<Record<string, number>>((totals, row) => {
+      totals[row.readingType] = (totals[row.readingType] ?? 0) + Number(row.consumption);
+      return totals;
+    }, {});
+    const aggregatesByCycle = new Map(trendAggregates.map((item) => [item.readingCycleId?.toString(), item]));
+    const consumptionTrend = trendCycles.slice().reverse().map((item) => {
+      const aggregate = aggregatesByCycle.get(item.readingCycleId.toString());
+      return {
+        cycleId: item.readingCycleId.toString(),
+        cycleName: item.cycleName,
+        startDate: item.startDate,
+        endDate: item.endDate,
+        status: item.status,
+        total: Number(aggregate?._sum.consumption ?? 0),
+        average: Number(aggregate?._avg.consumption ?? 0),
+        highest: Number(aggregate?._max.consumption ?? 0),
+        readings: aggregate?._count._all ?? 0,
+      };
+    });
+    const nonEmptyTrend = consumptionTrend.filter((item) => item.readings > 0);
+    const latestTrend = nonEmptyTrend[nonEmptyTrend.length - 1];
+    const previousTrend = nonEmptyTrend[nonEmptyTrend.length - 2];
+    const changePercent = latestTrend && previousTrend?.total
+      ? Math.round(((latestTrend.total - previousTrend.total) / previousTrend.total) * 1000) / 10
+      : null;
     res.json({
       cycle,
       totalMeters: eligible.length,
@@ -1895,6 +1939,16 @@ readingsRouter.get("/dashboard/summary", async (req, res, next) => {
       rejected: readings.filter((r) => r.approvalStatus === "REJECTED").length,
       exceptions: readings.filter((r) => r.abnormalFlag).length,
       completionPercent: eligible.length ? Math.round((readings.length / eligible.length) * 1000) / 10 : 0,
+      consumption: {
+        total: Math.round(totalConsumption * 1000) / 1000,
+        average: approvedConsumption.length ? Math.round((totalConsumption / approvedConsumption.length) * 1000) / 1000 : 0,
+        highest: approvedConsumption.reduce((highest, row) => Math.max(highest, Number(row.consumption)), 0),
+        approvedReadings: approvedConsumption.length,
+        zeroReadings: approvedConsumption.filter((row) => Number(row.consumption) === 0).length,
+        changePercent,
+        byType: consumptionByType,
+        trend: consumptionTrend,
+      },
       recent,
     });
   } catch (error) { next(error); }

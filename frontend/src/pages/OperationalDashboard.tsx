@@ -31,6 +31,10 @@ function compact(value: unknown) {
   return number(value).toLocaleString(undefined, { maximumFractionDigits: 1 });
 }
 
+function water(value: unknown) {
+  return `${number(value).toLocaleString(undefined, { maximumFractionDigits: 1 })} m³`;
+}
+
 function money(value: unknown) {
   return `KSh ${number(value).toLocaleString(undefined, {
     maximumFractionDigits: 0,
@@ -91,10 +95,11 @@ function MiniIcon({ path }: { path: string }) {
   );
 }
 
-function DonutChart({ items, centerLabel, centerValue }: {
+function DonutChart({ items, centerLabel, centerValue, format = compact }: {
   items: ChartItem[];
   centerLabel: string;
   centerValue: string;
+  format?: (value: number) => string;
 }) {
   const positive = items.filter((item) => item.value > 0);
   const total = positive.reduce((sum, item) => sum + item.value, 0);
@@ -120,7 +125,7 @@ function DonutChart({ items, centerLabel, centerValue }: {
               <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: item.color }} />
               <span className="truncate">{item.label}</span>
             </span>
-            <strong className="text-slate-800">{item.value.toLocaleString()}</strong>
+            <strong className="text-slate-800">{format(item.value)}</strong>
           </div>
         ))}
         {!items.length && <p className="py-5 text-center text-sm text-slate-400">No distribution data available.</p>}
@@ -337,6 +342,72 @@ function CollectionTrend({ rows, allTimeTotal, allTimePayments, collectionStartD
   );
 }
 
+function WaterConsumptionTrend({ rows }: { rows: Row[] }) {
+  const width = 820;
+  const height = 260;
+  const left = 58;
+  const right = 24;
+  const top = 26;
+  const bottom = 46;
+  const plotWidth = width - left - right;
+  const plotHeight = height - top - bottom;
+  const maximumValue = Math.max(1, ...rows.map((row) => number(row.total)));
+  const maximum = Math.ceil(maximumValue / 10) * 10 || 1;
+  const points = rows.map((row, index) => ({
+    ...row,
+    x: rows.length === 1 ? left + plotWidth / 2 : left + (index / (rows.length - 1)) * plotWidth,
+    y: top + (1 - number(row.total) / maximum) * plotHeight,
+  }));
+  const line = points.map((point) => `${point.x},${point.y}`).join(" ");
+  const area = points.length
+    ? `M ${points[0].x} ${height - bottom} L ${points.map((point) => `${point.x} ${point.y}`).join(" L ")} L ${points[points.length - 1].x} ${height - bottom} Z`
+    : "";
+  const cycleLabel = (row: Row) => {
+    const date = row.endDate ? new Date(row.endDate) : null;
+    return date && !Number.isNaN(date.getTime())
+      ? date.toLocaleDateString("en-GB", { month: "short", year: "2-digit" })
+      : String(row.cycleName ?? "Cycle");
+  };
+
+  if (!rows.length) {
+    return <div className="grid h-[260px] place-items-center text-sm text-slate-400">No approved consumption history is available.</div>;
+  }
+
+  return (
+    <div className="overflow-x-auto rounded-xl border border-sky-100 bg-gradient-to-b from-sky-50/80 to-white">
+      <svg viewBox={`0 0 ${width} ${height}`} className="block h-[260px] min-w-[620px] w-full" role="img" aria-label="Approved water consumption trend across the latest reading cycles">
+        <defs>
+          <linearGradient id="dashboard-consumption-area" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#0284c7" stopOpacity="0.28" />
+            <stop offset="100%" stopColor="#0284c7" stopOpacity="0.02" />
+          </linearGradient>
+        </defs>
+        {[1, 0.75, 0.5, 0.25, 0].map((ratio) => {
+          const y = top + (1 - ratio) * plotHeight;
+          return (
+            <g key={ratio}>
+              <line x1={left} x2={width - right} y1={y} y2={y} stroke="#cbd5e1" strokeDasharray={ratio ? "4 6" : undefined} opacity="0.7" />
+              <text x={left - 9} y={y + 4} textAnchor="end" className="fill-slate-400 text-[10px]">{compact(maximum * ratio)}</text>
+            </g>
+          );
+        })}
+        <path d={area} fill="url(#dashboard-consumption-area)" />
+        {points.length > 1 && <polyline points={line} fill="none" stroke="#0284c7" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />}
+        {points.map((point) => (
+          <g key={String(point.cycleId)}>
+            <circle cx={point.x} cy={point.y} r="5" fill="white" stroke="#0284c7" strokeWidth="3">
+              <title>{`${point.cycleName}: ${water(point.total)} across ${number(point.readings).toLocaleString()} approved readings`}</title>
+            </circle>
+            <text x={point.x} y={Math.max(top + 10, point.y - 12)} textAnchor="middle" className="fill-sky-800 text-[10px] font-semibold">{compact(point.total)}</text>
+            <text x={point.x} y={height - 17} textAnchor="middle" className="fill-slate-500 text-[10px]">{cycleLabel(point)}</text>
+          </g>
+        ))}
+        <text x="13" y="15" className="fill-slate-400 text-[10px]">m³</text>
+      </svg>
+    </div>
+  );
+}
+
 function ProgressRow({ label, value, total, color }: { label: string; value: number; total: number; color: string }) {
   const percent = total ? Math.min(100, Math.round((value / total) * 1000) / 10) : 0;
   return (
@@ -416,6 +487,12 @@ export default function OperationalDashboard() {
     { label: "Failed", value: number(data.notifications?.failed), color: "#ef4444" },
   ], [data.notifications]);
 
+  const consumptionTypeItems = useMemo(() => Object.entries(data.readings?.consumption?.byType ?? {}).map(([label, value], index) => ({
+    label: `${pretty(label)} readings`,
+    value: number(value),
+    color: ["#0284c7", "#8b5cf6", "#10b981", "#f59e0b"][index % 4],
+  })), [data.readings]);
+
   const financialItems = [
     { label: "Current cycle billing", value: number(data.billing?.totalBilling), color: "#0284c7" },
     { label: "Collections this month", value: number(data.payments?.total), color: "#10b981" },
@@ -459,6 +536,57 @@ export default function OperationalDashboard() {
               allTimePayments={number(data.payments?.allTimePayments)}
               collectionStartDate={data.payments?.collectionStartDate}
             />
+          </div>
+
+          <div className="mt-4 grid gap-4 xl:grid-cols-[minmax(0,1.55fr)_minmax(320px,0.85fr)]">
+            <Card
+              title="Water consumption"
+              subtitle={`Approved usage across the latest reading cycles${data.readings?.cycle?.cycleName ? ` · Current: ${data.readings.cycle.cycleName}` : ""}`}
+              action={<Link to="/readings" className="text-xs font-semibold text-aqua-700">View readings</Link>}
+            >
+              <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="rounded-xl bg-sky-50 p-3.5">
+                  <span className="text-xs font-medium text-sky-700">Current-cycle use</span>
+                  <strong className="mt-1 block text-xl text-slate-900">{water(data.readings?.consumption?.total)}</strong>
+                </div>
+                <div className="rounded-xl bg-emerald-50 p-3.5">
+                  <span className="text-xs font-medium text-emerald-700">Average per meter</span>
+                  <strong className="mt-1 block text-xl text-slate-900">{water(data.readings?.consumption?.average)}</strong>
+                </div>
+                <div className="rounded-xl bg-violet-50 p-3.5">
+                  <span className="text-xs font-medium text-violet-700">Highest usage</span>
+                  <strong className="mt-1 block text-xl text-slate-900">{water(data.readings?.consumption?.highest)}</strong>
+                </div>
+                <div className="rounded-xl bg-amber-50 p-3.5">
+                  <span className="text-xs font-medium text-amber-700">Cycle change</span>
+                  <strong className={`mt-1 block text-xl ${number(data.readings?.consumption?.changePercent) > 0 ? "text-amber-700" : "text-emerald-700"}`}>
+                    {data.readings?.consumption?.changePercent == null
+                      ? "Not available"
+                      : `${number(data.readings.consumption.changePercent) > 0 ? "+" : ""}${compact(data.readings.consumption.changePercent)}%`}
+                  </strong>
+                </div>
+              </div>
+              <WaterConsumptionTrend rows={data.readings?.consumption?.trend ?? []} />
+            </Card>
+
+            <Card title="Consumption by reading method" subtitle="Approved volume in the current reading cycle">
+              <DonutChart
+                items={consumptionTypeItems}
+                centerLabel="Approved use"
+                centerValue={water(data.readings?.consumption?.total)}
+                format={water}
+              />
+              <div className="mt-5 grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-3 text-sm">
+                <div>
+                  <span className="block text-xs text-slate-500">Approved readings</span>
+                  <strong className="text-sky-700">{compact(data.readings?.consumption?.approvedReadings)}</strong>
+                </div>
+                <div>
+                  <span className="block text-xs text-slate-500">Zero-use readings</span>
+                  <strong className="text-amber-700">{compact(data.readings?.consumption?.zeroReadings)}</strong>
+                </div>
+              </div>
+            </Card>
           </div>
 
           <div className="mt-4 grid gap-4 xl:grid-cols-2">
