@@ -353,7 +353,7 @@ function WaterConsumptionTrend({ rows }: { rows: Row[] }) {
   const plotHeight = height - top - bottom;
   const maximumValue = Math.max(1, ...rows.map((row) => number(row.total)));
   const maximum = Math.ceil(maximumValue / 10) * 10 || 1;
-  const points = rows.map((row, index) => ({
+  const points: Array<Row & { x: number; y: number }> = rows.map((row, index) => ({
     ...row,
     x: rows.length === 1 ? left + plotWidth / 2 : left + (index / (rows.length - 1)) * plotWidth,
     y: top + (1 - number(row.total) / maximum) * plotHeight,
