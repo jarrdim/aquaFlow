@@ -1869,17 +1869,26 @@ readingsRouter.get("/dashboard/summary", async (req, res, next) => {
     const cycle = req.query.cycleId ? await prisma.readingCycle.findUnique({ where: { readingCycleId: BigInt(String(req.query.cycleId)) } }) : await prisma.readingCycle.findFirst({ where: { status: "OPEN" }, orderBy: { startDate: "desc" } });
     const cycleId = cycle?.readingCycleId;
     const zoneId = req.query.zoneId ? BigInt(String(req.query.zoneId)) : undefined;
+    const billingPeriodGroupId = req.query.billingPeriodGroupId ? BigInt(String(req.query.billingPeriodGroupId)) : undefined;
     const eligible = cycleId ? await getEligibleAssignments(cycleId, undefined, zoneId) : [];
     const meterIds = eligible.map((a) => a.meterId);
     const readingWhere = cycleId ? { readingCycleId: cycleId, ...(meterIds.length ? { meterId: { in: meterIds } } : zoneId ? { meterId: -1n } : {}) } : undefined;
     const [consumptionCycle, trendCycles] = await Promise.all([
       prisma.readingCycle.findFirst({
-        where: { status: { not: "PLANNED" }, readings: { some: { approvalStatus: "APPROVED" } } },
+        where: {
+          status: { not: "PLANNED" },
+          readings: { some: { approvalStatus: "APPROVED" } },
+          ...(billingPeriodGroupId ? { billingPeriodGroupId } : {}),
+        },
         select: { readingCycleId: true, cycleName: true, startDate: true, endDate: true, status: true },
         orderBy: [{ endDate: "desc" }, { readingCycleId: "desc" }],
       }),
       prisma.readingCycle.findMany({
-        where: { status: { not: "PLANNED" }, readings: { some: { approvalStatus: "APPROVED" } } },
+        where: {
+          status: { not: "PLANNED" },
+          readings: { some: { approvalStatus: "APPROVED" } },
+          ...(billingPeriodGroupId ? { billingPeriodGroupId } : {}),
+        },
         select: { readingCycleId: true, cycleName: true, startDate: true, endDate: true, status: true },
         orderBy: [{ endDate: "desc" }, { readingCycleId: "desc" }],
         take: 120,

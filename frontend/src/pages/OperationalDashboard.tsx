@@ -66,19 +66,21 @@ function Card({ title, subtitle, action, children, className = "" }: {
   );
 }
 
-function ChartFilter({ value, label, options, onChange }: {
+function ChartFilter({ value, label, options, onChange, disabled = false }: {
   value: string;
   label: string;
   options: Array<{ value: string; label: string }>;
   onChange: (value: string) => void;
+  disabled?: boolean;
 }) {
   return (
     <label className="relative inline-flex items-center">
       <span className="sr-only">{label}</span>
       <select
         value={value}
+        disabled={disabled}
         onChange={(event) => onChange(event.target.value)}
-        className="h-8 appearance-none rounded-lg border border-slate-200 bg-slate-50 py-1 pl-2.5 pr-7 text-xs font-semibold text-slate-600 outline-none transition hover:border-sky-300 focus:border-sky-500 focus:ring-2 focus:ring-sky-100"
+        className="h-8 max-w-[280px] appearance-none rounded-lg border border-slate-200 bg-slate-50 py-1 pl-2.5 pr-7 text-xs font-semibold text-slate-600 outline-none transition hover:border-sky-300 focus:border-sky-500 focus:ring-2 focus:ring-sky-100 disabled:cursor-wait disabled:opacity-60"
       >
         {options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
       </select>
@@ -400,7 +402,7 @@ function WaterConsumptionTrend({ rows }: { rows: Row[] }) {
   const cycleLabel = (row: Row) => {
     const date = row.endDate ? new Date(row.endDate) : null;
     return date && !Number.isNaN(date.getTime())
-      ? date.toLocaleDateString("en-GB", { month: "short", year: "2-digit" })
+      ? date.toLocaleDateString("en-GB", { month: "short", year: "numeric" })
       : String(row.cycleName ?? "Cycle");
   };
 
@@ -472,15 +474,18 @@ export default function OperationalDashboard() {
   const [consumptionPeriods, setConsumptionPeriods] = useState("6");
   const [readingMethod, setReadingMethod] = useState("ALL");
   const [areaLimit, setAreaLimit] = useState("5");
+  const [periodGroups, setPeriodGroups] = useState<Row[]>([]);
+  const [periodGroupId, setPeriodGroupId] = useState("");
+  const [consumptionRefreshing, setConsumptionRefreshing] = useState(false);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (readingGroupId = "") => {
     setRefreshing(true);
     setError("");
     const keys: (keyof DashboardData)[] = ["customers", "meters", "readings", "billing", "payments", "arrears", "notifications"];
     const requests = [
       api.listCustomers("", 1),
       api.meterDashboard(),
-      api.readingDashboard(),
+      api.readingDashboard(readingGroupId ? { billingPeriodGroupId: readingGroupId } : {}),
       api.billingDashboard(),
       api.paymentDashboard(),
       api.arrearsDashboard(),
@@ -492,7 +497,11 @@ export default function OperationalDashboard() {
       setLoading(false);
       return value;
     }));
-    const results = await Promise.allSettled(requests);
+    const periodGroupsRequest = api.listReadingPeriodGroups().then((value: Row[]) => {
+      setPeriodGroups(Array.isArray(value) ? value : []);
+      return value;
+    });
+    const results = await Promise.allSettled([...requests, periodGroupsRequest]);
     const failed = results.filter((result) => result.status === "rejected").length;
     if (failed) setError(`${failed} dashboard data source${failed === 1 ? " is" : "s are"} temporarily unavailable. Available charts are still shown.`);
     setUpdatedAt(new Date());
@@ -503,6 +512,21 @@ export default function OperationalDashboard() {
   useEffect(() => {
     load();
   }, [load]);
+
+  const changePeriodGroup = useCallback(async (value: string) => {
+    setPeriodGroupId(value);
+    setConsumptionRefreshing(true);
+    setError("");
+    try {
+      const readings = await api.readingDashboard(value ? { billingPeriodGroupId: value } : {});
+      setData((current) => ({ ...current, readings }));
+      setUpdatedAt(new Date());
+    } catch (requestError: any) {
+      setError(requestError?.message ?? "Consumption data could not be filtered by period group.");
+    } finally {
+      setConsumptionRefreshing(false);
+    }
+  }, []);
 
   const meterItems = useMemo(() => Object.entries(data.meters?.status ?? {}).map(([label, value], index) => ({
     label: pretty(label), value: number(value), color: palette[index % palette.length],
@@ -572,7 +596,7 @@ export default function OperationalDashboard() {
           <p className="mt-1 text-[15px] text-slate-500">A live visual overview of customers, field operations, billing, revenue and debt</p>
           {updatedAt && <p className="mt-1 text-xs text-slate-400">Updated {updatedAt.toLocaleString()}</p>}
         </div>
-        <button type="button" disabled={refreshing} onClick={load} className="inline-flex items-center rounded-lg bg-aqua-700 px-4 py-2 text-sm font-semibold text-white shadow-sm disabled:opacity-60">
+        <button type="button" disabled={refreshing} onClick={() => load(periodGroupId)} className="inline-flex items-center rounded-lg bg-aqua-700 px-4 py-2 text-sm font-semibold text-white shadow-sm disabled:opacity-60">
           {refreshing && <span className="mr-2 h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" />}
           Refresh dashboard
         </button>
@@ -604,7 +628,30 @@ export default function OperationalDashboard() {
             />
           </div>
 
-          <div className="mt-4 grid gap-4 xl:grid-cols-[minmax(0,1.55fr)_minmax(320px,0.85fr)]">
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">Consumption analytics</h2>
+              <p className="text-xs text-slate-500">The selected period group applies to consumption totals, methods and areas.</p>
+            </div>
+            <div className="flex items-center gap-2">
+              {consumptionRefreshing && <span className="h-4 w-4 animate-spin rounded-full border-2 border-sky-200 border-t-sky-700" aria-label="Loading consumption data" />}
+              <ChartFilter
+                value={periodGroupId}
+                label="Billing period group"
+                options={[
+                  { value: "", label: "All period groups" },
+                  ...periodGroups.map((group) => ({
+                    value: String(group.billingPeriodGroupId),
+                    label: `${group.groupCode} · ${group.groupName}`,
+                  })),
+                ]}
+                onChange={changePeriodGroup}
+                disabled={consumptionRefreshing}
+              />
+            </div>
+          </div>
+
+          <div className="mt-3 grid gap-4 xl:grid-cols-[minmax(0,1.55fr)_minmax(320px,0.85fr)]">
             <Card
               title="Water consumption"
               subtitle={`Approved monthly usage${data.readings?.consumption?.periodLabel ? ` · Latest period: ${data.readings.consumption.periodLabel}` : ""}`}
