@@ -1905,7 +1905,11 @@ readingsRouter.get("/dashboard/summary", async (req, res, next) => {
       }) : Promise.resolve([]),
       consumptionCycleIds.length ? prisma.meterReading.findMany({
         where: { readingCycleId: { in: consumptionCycleIds }, approvalStatus: "APPROVED" },
-        select: { consumption: true, readingType: true },
+        select: {
+          consumption: true,
+          readingType: true,
+          account: { select: { property: { select: { zone: { select: { zoneId: true, zoneName: true } } } } } },
+        },
       }) : Promise.resolve([]),
       trendCycleIds.length ? prisma.meterReading.groupBy({
         by: ["readingCycleId"],
@@ -1931,6 +1935,20 @@ readingsRouter.get("/dashboard/summary", async (req, res, next) => {
       if (Number(row.consumption) === 0) totals[row.readingType] = (totals[row.readingType] ?? 0) + 1;
       return totals;
     }, {});
+    const areaTotals = new Map<string, { areaId: string; areaName: string; total: number; readings: number }>();
+    approvedConsumption.forEach((row) => {
+      const zone = row.account?.property.zone;
+      const areaId = zone?.zoneId.toString() ?? "UNASSIGNED";
+      const current = areaTotals.get(areaId) ?? { areaId, areaName: zone?.zoneName ?? "Unassigned area", total: 0, readings: 0 };
+      current.total += Number(row.consumption);
+      current.readings += 1;
+      areaTotals.set(areaId, current);
+    });
+    const consumptionByArea = Array.from(areaTotals.values()).map((area) => ({
+      ...area,
+      total: Math.round(area.total * 1000) / 1000,
+      average: area.readings ? Math.round((area.total / area.readings) * 1000) / 1000 : 0,
+    })).sort((a, b) => b.total - a.total);
     const aggregatesByCycle = new Map(trendAggregates.map((item) => [item.readingCycleId?.toString(), item]));
     const consumptionPeriods = new Map<string, {
       cycleId: string;
@@ -2001,6 +2019,7 @@ readingsRouter.get("/dashboard/summary", async (req, res, next) => {
         byType: consumptionByType,
         countByType: consumptionCountByType,
         zeroCountByType,
+        byArea: consumptionByArea,
         trend: consumptionTrend,
       },
       recent,

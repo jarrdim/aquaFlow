@@ -471,6 +471,7 @@ export default function OperationalDashboard() {
   const [collectionRange, setCollectionRange] = useState("30");
   const [consumptionPeriods, setConsumptionPeriods] = useState("6");
   const [readingMethod, setReadingMethod] = useState("ALL");
+  const [areaLimit, setAreaLimit] = useState("5");
 
   const load = useCallback(async () => {
     setRefreshing(true);
@@ -549,6 +550,12 @@ export default function OperationalDashboard() {
     const rows = data.readings?.consumption?.trend ?? [];
     return rows.slice(-Number(consumptionPeriods));
   }, [consumptionPeriods, data.readings]);
+  const allAreaItems = useMemo(() => (data.readings?.consumption?.byArea ?? []).map((area: Row, index: number) => ({
+    label: String(area.areaName ?? "Unassigned area"),
+    value: number(area.total),
+    color: palette[index % palette.length],
+  })), [data.readings]);
+  const areaItems = useMemo(() => areaLimit === "ALL" ? allAreaItems : allAreaItems.slice(0, Number(areaLimit)), [allAreaItems, areaLimit]);
 
   const financialItems = [
     { label: "Current cycle billing", value: number(data.billing?.totalBilling), color: "#0284c7" },
@@ -668,6 +675,35 @@ export default function OperationalDashboard() {
               </div>
             </Card>
           </div>
+
+          <Card
+            title="Consumption by area"
+            subtitle={`Approved water volume by customer property zone${data.readings?.consumption?.periodLabel ? ` · ${data.readings.consumption.periodLabel}` : ""}`}
+            className="mt-4"
+            action={(
+              <ChartFilter
+                value={areaLimit}
+                label="Number of areas"
+                options={[{ value: "5", label: "Top 5 areas" }, { value: "10", label: "Top 10 areas" }, { value: "ALL", label: "All areas" }]}
+                onChange={setAreaLimit}
+              />
+            )}
+          >
+            <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_230px]">
+              <HorizontalBars items={areaItems} format={water} />
+              <div className="grid content-start gap-3 sm:grid-cols-2 lg:grid-cols-1">
+                <div className="rounded-xl bg-sky-50 p-4">
+                  <span className="text-xs font-medium text-sky-700">Areas with usage</span>
+                  <strong className="mt-1 block text-2xl text-slate-900">{allAreaItems.length.toLocaleString()}</strong>
+                </div>
+                <div className="rounded-xl bg-emerald-50 p-4">
+                  <span className="text-xs font-medium text-emerald-700">Highest-consuming area</span>
+                  <strong className="mt-1 block truncate text-base text-slate-900" title={allAreaItems[0]?.label}>{allAreaItems[0]?.label ?? "Not available"}</strong>
+                  <span className="mt-1 block text-sm font-semibold text-emerald-700">{water(allAreaItems[0]?.value)}</span>
+                </div>
+              </div>
+            </div>
+          </Card>
 
           <div className="mt-4 grid gap-4 xl:grid-cols-2">
             <Card title="Meter status distribution" subtitle="Installed inventory by current lifecycle state" action={<Link to="/meters" className="text-xs font-semibold text-aqua-700">Open meters →</Link>}>
