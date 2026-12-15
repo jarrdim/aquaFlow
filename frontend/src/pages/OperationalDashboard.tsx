@@ -202,13 +202,14 @@ function ColumnChart({ items }: { items: ChartItem[] }) {
   );
 }
 
-function CollectionTrend({ rows, allTimeTotal, allTimePayments, collectionStartDate, range, onRangeChange }: {
+function CollectionTrend({ rows, allTimeTotal, allTimePayments, collectionStartDate, range, onRangeChange, filtering }: {
   rows: Row[];
   allTimeTotal: number;
   allTimePayments: number;
   collectionStartDate?: string;
   range: string;
   onRangeChange: (value: string) => void;
+  filtering: boolean;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<HTMLDivElement>(null);
@@ -295,11 +296,13 @@ function CollectionTrend({ rows, allTimeTotal, allTimePayments, collectionStartD
       subtitle={`All posted income by value date for every day from ${periodLabel}`}
       action={(
         <div className="flex items-center gap-3">
+          {filtering && <span className="h-4 w-4 animate-spin rounded-full border-2 border-emerald-200 border-t-emerald-700" aria-label="Loading collection history" />}
           <ChartFilter
             value={range}
             label="Collection trend period"
             options={[{ value: "7", label: "Last 7 days" }, { value: "30", label: "Last 30 days" }, { value: "ALL", label: "All available" }]}
             onChange={onRangeChange}
+            disabled={filtering}
           />
           <Link to="/payments/reports/daily" className="text-xs font-semibold text-aqua-700">Collection report</Link>
         </div>
@@ -477,8 +480,9 @@ export default function OperationalDashboard() {
   const [periodGroups, setPeriodGroups] = useState<Row[]>([]);
   const [periodGroupId, setPeriodGroupId] = useState("");
   const [consumptionRefreshing, setConsumptionRefreshing] = useState(false);
+  const [collectionFiltering, setCollectionFiltering] = useState(false);
 
-  const load = useCallback(async (readingGroupId = "") => {
+  const load = useCallback(async (readingGroupId = "", collectionFrom = "") => {
     setRefreshing(true);
     setError("");
     const keys: (keyof DashboardData)[] = ["customers", "meters", "readings", "billing", "payments", "arrears", "notifications"];
@@ -487,7 +491,7 @@ export default function OperationalDashboard() {
       api.meterDashboard(),
       api.readingDashboard(readingGroupId ? { billingPeriodGroupId: readingGroupId } : {}),
       api.billingDashboard(),
-      api.paymentDashboard(),
+      api.paymentDashboard(collectionFrom),
       api.arrearsDashboard(),
       api.notificationDashboard(),
     ].map((request, index) => request.then((value: Row) => {
@@ -527,6 +531,30 @@ export default function OperationalDashboard() {
       setConsumptionRefreshing(false);
     }
   }, []);
+
+  const changeCollectionRange = useCallback(async (value: string) => {
+    setCollectionRange(value);
+    if (value !== "ALL") return;
+    const startDate = data.payments?.collectionStartDate
+      ? String(data.payments.collectionStartDate).slice(0, 10)
+      : "";
+    const loadedStart = data.payments?.dailyCollections?.[0]?.date
+      ? String(data.payments.dailyCollections[0].date).slice(0, 10)
+      : "";
+    if (!startDate || loadedStart <= startDate) return;
+    setCollectionFiltering(true);
+    setError("");
+    try {
+      const payments = await api.paymentDashboard(startDate);
+      setData((current) => ({ ...current, payments }));
+      setUpdatedAt(new Date());
+    } catch (requestError: any) {
+      setCollectionRange("30");
+      setError(requestError?.message ?? "The complete collection history could not be loaded.");
+    } finally {
+      setCollectionFiltering(false);
+    }
+  }, [data.payments]);
 
   const meterItems = useMemo(() => Object.entries(data.meters?.status ?? {}).map(([label, value], index) => ({
     label: pretty(label), value: number(value), color: palette[index % palette.length],
@@ -596,7 +624,17 @@ export default function OperationalDashboard() {
           <p className="mt-1 text-[15px] text-slate-500">A live visual overview of customers, field operations, billing, revenue and debt</p>
           {updatedAt && <p className="mt-1 text-xs text-slate-400">Updated {updatedAt.toLocaleString()}</p>}
         </div>
-        <button type="button" disabled={refreshing} onClick={() => load(periodGroupId)} className="inline-flex items-center rounded-lg bg-aqua-700 px-4 py-2 text-sm font-semibold text-white shadow-sm disabled:opacity-60">
+        <button
+          type="button"
+          disabled={refreshing}
+          onClick={() => load(
+            periodGroupId,
+            collectionRange === "ALL" && data.payments?.collectionStartDate
+              ? String(data.payments.collectionStartDate).slice(0, 10)
+              : "",
+          )}
+          className="inline-flex items-center rounded-lg bg-aqua-700 px-4 py-2 text-sm font-semibold text-white shadow-sm disabled:opacity-60"
+        >
           {refreshing && <span className="mr-2 h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" />}
           Refresh dashboard
         </button>
@@ -624,7 +662,8 @@ export default function OperationalDashboard() {
               allTimePayments={number(data.payments?.allTimePayments)}
               collectionStartDate={data.payments?.collectionStartDate}
               range={collectionRange}
-              onRangeChange={setCollectionRange}
+              onRangeChange={changeCollectionRange}
+              filtering={collectionFiltering}
             />
           </div>
 
