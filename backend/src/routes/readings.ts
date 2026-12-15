@@ -1872,14 +1872,25 @@ readingsRouter.get("/dashboard/summary", async (req, res, next) => {
     const eligible = cycleId ? await getEligibleAssignments(cycleId, undefined, zoneId) : [];
     const meterIds = eligible.map((a) => a.meterId);
     const readingWhere = cycleId ? { readingCycleId: cycleId, ...(meterIds.length ? { meterId: { in: meterIds } } : zoneId ? { meterId: -1n } : {}) } : undefined;
-    const trendCycles = await prisma.readingCycle.findMany({
-      where: { status: { not: "PLANNED" } },
-      select: { readingCycleId: true, cycleName: true, startDate: true, endDate: true, status: true },
-      orderBy: [{ endDate: "desc" }, { readingCycleId: "desc" }],
-      take: 6,
-    });
+    const [consumptionCycle, trendCycles] = await Promise.all([
+      prisma.readingCycle.findFirst({
+        where: { status: { not: "PLANNED" }, readings: { some: { approvalStatus: "APPROVED" } } },
+        select: { readingCycleId: true, cycleName: true, startDate: true, endDate: true, status: true },
+        orderBy: [{ endDate: "desc" }, { readingCycleId: "desc" }],
+      }),
+      prisma.readingCycle.findMany({
+        where: { status: { not: "PLANNED" }, readings: { some: { approvalStatus: "APPROVED" } } },
+        select: { readingCycleId: true, cycleName: true, startDate: true, endDate: true, status: true },
+        orderBy: [{ endDate: "desc" }, { readingCycleId: "desc" }],
+        take: 120,
+      }),
+    ]);
     const trendCycleIds = trendCycles.map((item) => item.readingCycleId);
-    const [readings, recent, trendAggregates] = await Promise.all([
+    const consumptionPeriodKey = consumptionCycle?.endDate.toISOString().slice(0, 7);
+    const consumptionCycleIds = consumptionPeriodKey
+      ? trendCycles.filter((item) => item.endDate.toISOString().slice(0, 7) === consumptionPeriodKey).map((item) => item.readingCycleId)
+      : [];
+    const [readings, recent, consumptionReadings, trendAggregates] = await Promise.all([
       cycleId && readingWhere ?
       prisma.meterReading.findMany({
         where: readingWhere,
@@ -1892,6 +1903,10 @@ readingsRouter.get("/dashboard/summary", async (req, res, next) => {
         orderBy: { readingDate: "desc" },
         take: 8,
       }) : Promise.resolve([]),
+      consumptionCycleIds.length ? prisma.meterReading.findMany({
+        where: { readingCycleId: { in: consumptionCycleIds }, approvalStatus: "APPROVED" },
+        select: { consumption: true, readingType: true },
+      }) : Promise.resolve([]),
       trendCycleIds.length ? prisma.meterReading.groupBy({
         by: ["readingCycleId"],
         where: { readingCycleId: { in: trendCycleIds }, approvalStatus: "APPROVED" },
@@ -1902,30 +1917,65 @@ readingsRouter.get("/dashboard/summary", async (req, res, next) => {
       }) : Promise.resolve([]),
     ]);
     const readIds = new Set(readings.map((r) => r.meterId.toString()));
-    const approvedConsumption = readings.filter((r) => r.approvalStatus === "APPROVED");
+    const approvedConsumption = consumptionReadings;
     const totalConsumption = approvedConsumption.reduce((sum, row) => sum + Number(row.consumption), 0);
     const consumptionByType = approvedConsumption.reduce<Record<string, number>>((totals, row) => {
       totals[row.readingType] = (totals[row.readingType] ?? 0) + Number(row.consumption);
       return totals;
     }, {});
+    const consumptionCountByType = approvedConsumption.reduce<Record<string, number>>((totals, row) => {
+      totals[row.readingType] = (totals[row.readingType] ?? 0) + 1;
+      return totals;
+    }, {});
+    const zeroCountByType = approvedConsumption.reduce<Record<string, number>>((totals, row) => {
+      if (Number(row.consumption) === 0) totals[row.readingType] = (totals[row.readingType] ?? 0) + 1;
+      return totals;
+    }, {});
     const aggregatesByCycle = new Map(trendAggregates.map((item) => [item.readingCycleId?.toString(), item]));
-    const consumptionTrend = trendCycles.slice().reverse().map((item) => {
+    const consumptionPeriods = new Map<string, {
+      cycleId: string;
+      cycleName: string;
+      startDate: Date;
+      endDate: Date;
+      status: string;
+      total: number;
+      highest: number;
+      readings: number;
+    }>();
+    trendCycles.slice().reverse().forEach((item) => {
       const aggregate = aggregatesByCycle.get(item.readingCycleId.toString());
-      return {
-        cycleId: item.readingCycleId.toString(),
-        cycleName: item.cycleName,
+      const count = aggregate?._count._all ?? 0;
+      if (!count) return;
+      const key = item.endDate.toISOString().slice(0, 7);
+      const existing = consumptionPeriods.get(key);
+      const total = Number(aggregate?._sum.consumption ?? 0);
+      const highest = Number(aggregate?._max.consumption ?? 0);
+      consumptionPeriods.set(key, existing ? {
+        ...existing,
+        startDate: existing.startDate < item.startDate ? existing.startDate : item.startDate,
+        endDate: existing.endDate > item.endDate ? existing.endDate : item.endDate,
+        status: existing.status === "OPEN" || item.status === "OPEN" ? "OPEN" : item.status,
+        total: existing.total + total,
+        highest: Math.max(existing.highest, highest),
+        readings: existing.readings + count,
+      } : {
+        cycleId: key,
+        cycleName: item.endDate.toLocaleDateString("en-GB", { month: "short", year: "numeric", timeZone: "UTC" }),
         startDate: item.startDate,
         endDate: item.endDate,
         status: item.status,
-        total: Number(aggregate?._sum.consumption ?? 0),
-        average: Number(aggregate?._avg.consumption ?? 0),
-        highest: Number(aggregate?._max.consumption ?? 0),
-        readings: aggregate?._count._all ?? 0,
-      };
+        total,
+        highest,
+        readings: count,
+      });
     });
-    const nonEmptyTrend = consumptionTrend.filter((item) => item.readings > 0);
-    const latestTrend = nonEmptyTrend[nonEmptyTrend.length - 1];
-    const previousTrend = nonEmptyTrend[nonEmptyTrend.length - 2];
+    const consumptionTrend = Array.from(consumptionPeriods.values()).map((item) => ({
+      ...item,
+      total: Math.round(item.total * 1000) / 1000,
+      average: item.readings ? Math.round((item.total / item.readings) * 1000) / 1000 : 0,
+    })).slice(-12);
+    const latestTrend = consumptionTrend[consumptionTrend.length - 1];
+    const previousTrend = consumptionTrend[consumptionTrend.length - 2];
     const changePercent = latestTrend && previousTrend?.total
       ? Math.round(((latestTrend.total - previousTrend.total) / previousTrend.total) * 1000) / 10
       : null;
@@ -1940,6 +1990,8 @@ readingsRouter.get("/dashboard/summary", async (req, res, next) => {
       exceptions: readings.filter((r) => r.abnormalFlag).length,
       completionPercent: eligible.length ? Math.round((readings.length / eligible.length) * 1000) / 10 : 0,
       consumption: {
+        cycle: consumptionCycle,
+        periodLabel: consumptionCycle?.endDate.toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" }) ?? null,
         total: Math.round(totalConsumption * 1000) / 1000,
         average: approvedConsumption.length ? Math.round((totalConsumption / approvedConsumption.length) * 1000) / 1000 : 0,
         highest: approvedConsumption.reduce((highest, row) => Math.max(highest, Number(row.consumption)), 0),
@@ -1947,6 +1999,8 @@ readingsRouter.get("/dashboard/summary", async (req, res, next) => {
         zeroReadings: approvedConsumption.filter((row) => Number(row.consumption) === 0).length,
         changePercent,
         byType: consumptionByType,
+        countByType: consumptionCountByType,
+        zeroCountByType,
         trend: consumptionTrend,
       },
       recent,

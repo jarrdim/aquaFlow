@@ -66,6 +66,29 @@ function Card({ title, subtitle, action, children, className = "" }: {
   );
 }
 
+function ChartFilter({ value, label, options, onChange }: {
+  value: string;
+  label: string;
+  options: Array<{ value: string; label: string }>;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <label className="relative inline-flex items-center">
+      <span className="sr-only">{label}</span>
+      <select
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        className="h-8 appearance-none rounded-lg border border-slate-200 bg-slate-50 py-1 pl-2.5 pr-7 text-xs font-semibold text-slate-600 outline-none transition hover:border-sky-300 focus:border-sky-500 focus:ring-2 focus:ring-sky-100"
+      >
+        {options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+      </select>
+      <svg className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-slate-400" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+        <path fillRule="evenodd" d="M5.23 7.21a.75.75 0 0 1 1.06.02L10 11.17l3.71-3.94a.75.75 0 1 1 1.08 1.04l-4.25 4.5a.75.75 0 0 1-1.08 0l-4.25-4.5a.75.75 0 0 1 .02-1.06Z" clipRule="evenodd" />
+      </svg>
+    </label>
+  );
+}
+
 function Kpi({ label, value, detail, tone, icon }: {
   label: string;
   value: ReactNode;
@@ -177,11 +200,13 @@ function ColumnChart({ items }: { items: ChartItem[] }) {
   );
 }
 
-function CollectionTrend({ rows, allTimeTotal, allTimePayments, collectionStartDate }: {
+function CollectionTrend({ rows, allTimeTotal, allTimePayments, collectionStartDate, range, onRangeChange }: {
   rows: Row[];
   allTimeTotal: number;
   allTimePayments: number;
   collectionStartDate?: string;
+  range: string;
+  onRangeChange: (value: string) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<HTMLDivElement>(null);
@@ -266,7 +291,17 @@ function CollectionTrend({ rows, allTimeTotal, allTimePayments, collectionStartD
     <Card
       title="Collection trend"
       subtitle={`All posted income by value date for every day from ${periodLabel}`}
-      action={<Link to="/payments/reports/daily" className="text-xs font-semibold text-aqua-700">Collection report →</Link>}
+      action={(
+        <div className="flex items-center gap-3">
+          <ChartFilter
+            value={range}
+            label="Collection trend period"
+            options={[{ value: "7", label: "Last 7 days" }, { value: "30", label: "Last 30 days" }, { value: "ALL", label: "All available" }]}
+            onChange={onRangeChange}
+          />
+          <Link to="/payments/reports/daily" className="text-xs font-semibold text-aqua-700">Collection report</Link>
+        </div>
+      )}
     >
       <div className="mb-4 flex flex-wrap items-center gap-x-8 gap-y-2">
         <div><span className="text-xs text-slate-500">Total since start</span><strong className="ml-2 text-lg text-emerald-700">{money(allTimeTotal)}</strong></div>
@@ -433,6 +468,9 @@ export default function OperationalDashboard() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [updatedAt, setUpdatedAt] = useState<Date>();
+  const [collectionRange, setCollectionRange] = useState("30");
+  const [consumptionPeriods, setConsumptionPeriods] = useState("6");
+  const [readingMethod, setReadingMethod] = useState("ALL");
 
   const load = useCallback(async () => {
     setRefreshing(true);
@@ -487,11 +525,30 @@ export default function OperationalDashboard() {
     { label: "Failed", value: number(data.notifications?.failed), color: "#ef4444" },
   ], [data.notifications]);
 
-  const consumptionTypeItems = useMemo(() => Object.entries(data.readings?.consumption?.byType ?? {}).map(([label, value], index) => ({
+  const allConsumptionTypeItems = useMemo(() => Object.entries(data.readings?.consumption?.byType ?? {}).map(([label, value], index) => ({
+    method: label,
     label: `${pretty(label)} readings`,
     value: number(value),
     color: ["#0284c7", "#8b5cf6", "#10b981", "#f59e0b"][index % 4],
   })), [data.readings]);
+  const consumptionTypeItems = useMemo(() => readingMethod === "ALL"
+    ? allConsumptionTypeItems
+    : allConsumptionTypeItems.filter((item) => item.method === readingMethod), [allConsumptionTypeItems, readingMethod]);
+  const selectedConsumptionTotal = consumptionTypeItems.reduce((sum, item) => sum + item.value, 0);
+  const selectedApprovedReadings = readingMethod === "ALL"
+    ? number(data.readings?.consumption?.approvedReadings)
+    : number(data.readings?.consumption?.countByType?.[readingMethod]);
+  const selectedZeroReadings = readingMethod === "ALL"
+    ? number(data.readings?.consumption?.zeroReadings)
+    : number(data.readings?.consumption?.zeroCountByType?.[readingMethod]);
+  const collectionRows = useMemo(() => {
+    const rows = data.payments?.dailyCollections ?? [];
+    return collectionRange === "ALL" ? rows : rows.slice(-Number(collectionRange));
+  }, [collectionRange, data.payments]);
+  const consumptionTrendRows = useMemo(() => {
+    const rows = data.readings?.consumption?.trend ?? [];
+    return rows.slice(-Number(consumptionPeriods));
+  }, [consumptionPeriods, data.readings]);
 
   const financialItems = [
     { label: "Current cycle billing", value: number(data.billing?.totalBilling), color: "#0284c7" },
@@ -531,22 +588,34 @@ export default function OperationalDashboard() {
 
           <div className="mt-4">
             <CollectionTrend
-              rows={data.payments?.dailyCollections ?? []}
+              rows={collectionRows}
               allTimeTotal={number(data.payments?.allTimeTotal)}
               allTimePayments={number(data.payments?.allTimePayments)}
               collectionStartDate={data.payments?.collectionStartDate}
+              range={collectionRange}
+              onRangeChange={setCollectionRange}
             />
           </div>
 
           <div className="mt-4 grid gap-4 xl:grid-cols-[minmax(0,1.55fr)_minmax(320px,0.85fr)]">
             <Card
               title="Water consumption"
-              subtitle={`Approved usage across the latest reading cycles${data.readings?.cycle?.cycleName ? ` · Current: ${data.readings.cycle.cycleName}` : ""}`}
-              action={<Link to="/readings" className="text-xs font-semibold text-aqua-700">View readings</Link>}
+              subtitle={`Approved monthly usage${data.readings?.consumption?.periodLabel ? ` · Latest period: ${data.readings.consumption.periodLabel}` : ""}`}
+              action={(
+                <div className="flex items-center gap-3">
+                  <ChartFilter
+                    value={consumptionPeriods}
+                    label="Consumption trend period"
+                    options={[{ value: "3", label: "Last 3 months" }, { value: "6", label: "Last 6 months" }, { value: "12", label: "Last 12 months" }]}
+                    onChange={setConsumptionPeriods}
+                  />
+                  <Link to="/readings" className="text-xs font-semibold text-aqua-700">View readings</Link>
+                </div>
+              )}
             >
               <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 <div className="rounded-xl bg-sky-50 p-3.5">
-                  <span className="text-xs font-medium text-sky-700">Current-cycle use</span>
+                  <span className="text-xs font-medium text-sky-700">Latest-period use</span>
                   <strong className="mt-1 block text-xl text-slate-900">{water(data.readings?.consumption?.total)}</strong>
                 </div>
                 <div className="rounded-xl bg-emerald-50 p-3.5">
@@ -558,7 +627,7 @@ export default function OperationalDashboard() {
                   <strong className="mt-1 block text-xl text-slate-900">{water(data.readings?.consumption?.highest)}</strong>
                 </div>
                 <div className="rounded-xl bg-amber-50 p-3.5">
-                  <span className="text-xs font-medium text-amber-700">Cycle change</span>
+                  <span className="text-xs font-medium text-amber-700">Monthly change</span>
                   <strong className={`mt-1 block text-xl ${number(data.readings?.consumption?.changePercent) > 0 ? "text-amber-700" : "text-emerald-700"}`}>
                     {data.readings?.consumption?.changePercent == null
                       ? "Not available"
@@ -566,24 +635,35 @@ export default function OperationalDashboard() {
                   </strong>
                 </div>
               </div>
-              <WaterConsumptionTrend rows={data.readings?.consumption?.trend ?? []} />
+              <WaterConsumptionTrend rows={consumptionTrendRows} />
             </Card>
 
-            <Card title="Consumption by reading method" subtitle="Approved volume in the current reading cycle">
+            <Card
+              title="Consumption by reading method"
+              subtitle={`Approved volume${data.readings?.consumption?.periodLabel ? ` · ${data.readings.consumption.periodLabel}` : " in the latest period"}`}
+              action={(
+                <ChartFilter
+                  value={readingMethod}
+                  label="Reading method"
+                  options={[{ value: "ALL", label: "All methods" }, { value: "ACTUAL", label: "Actual" }, { value: "ESTIMATED", label: "Estimated" }, { value: "SMART", label: "Smart meter" }]}
+                  onChange={setReadingMethod}
+                />
+              )}
+            >
               <DonutChart
                 items={consumptionTypeItems}
                 centerLabel="Approved use"
-                centerValue={water(data.readings?.consumption?.total)}
+                centerValue={water(selectedConsumptionTotal)}
                 format={water}
               />
               <div className="mt-5 grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-3 text-sm">
                 <div>
                   <span className="block text-xs text-slate-500">Approved readings</span>
-                  <strong className="text-sky-700">{compact(data.readings?.consumption?.approvedReadings)}</strong>
+                  <strong className="text-sky-700">{compact(selectedApprovedReadings)}</strong>
                 </div>
                 <div>
                   <span className="block text-xs text-slate-500">Zero-use readings</span>
-                  <strong className="text-amber-700">{compact(data.readings?.consumption?.zeroReadings)}</strong>
+                  <strong className="text-amber-700">{compact(selectedZeroReadings)}</strong>
                 </div>
               </div>
             </Card>
