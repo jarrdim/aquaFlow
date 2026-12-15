@@ -382,68 +382,110 @@ function CollectionTrend({ rows, allTimeTotal, allTimePayments, collectionStartD
   );
 }
 
-function WaterConsumptionTrend({ rows }: { rows: Row[] }) {
-  const width = 820;
-  const height = 260;
-  const left = 58;
-  const right = 24;
-  const top = 26;
-  const bottom = 46;
-  const plotWidth = width - left - right;
-  const plotHeight = height - top - bottom;
-  const maximumValue = Math.max(1, ...rows.map((row) => number(row.total)));
-  const maximum = Math.ceil(maximumValue / 10) * 10 || 1;
-  const points: Array<Row & { x: number; y: number }> = rows.map((row, index) => ({
-    ...row,
-    x: rows.length === 1 ? left + plotWidth / 2 : left + (index / (rows.length - 1)) * plotWidth,
-    y: top + (1 - number(row.total) / maximum) * plotHeight,
-  }));
-  const line = points.map((point) => `${point.x},${point.y}`).join(" ");
-  const area = points.length
-    ? `M ${points[0].x} ${height - bottom} L ${points.map((point) => `${point.x} ${point.y}`).join(" L ")} L ${points[points.length - 1].x} ${height - bottom} Z`
-    : "";
-  const cycleLabel = (row: Row) => {
+function MonthlyConsumptionComparison({ rows }: { rows: Row[] }) {
+  const maximum = Math.max(1, ...rows.map((row) => number(row.total)));
+  const periodLabel = (row: Row) => {
     const date = row.endDate ? new Date(row.endDate) : null;
     return date && !Number.isNaN(date.getTime())
-      ? date.toLocaleDateString("en-GB", { month: "short", year: "numeric" })
-      : String(row.cycleName ?? "Cycle");
+      ? date.toLocaleDateString("en-GB", { month: "long", year: "numeric" })
+      : String(row.cycleName ?? "Period");
   };
 
   if (!rows.length) {
-    return <div className="grid h-[260px] place-items-center text-sm text-slate-400">No approved consumption history is available.</div>;
+    return <div className="grid min-h-52 place-items-center rounded-xl border border-slate-200 bg-slate-50 text-sm text-slate-400">No approved consumption history is available.</div>;
   }
 
   return (
-    <div className="overflow-x-auto rounded-xl border border-sky-100 bg-gradient-to-b from-sky-50/80 to-white">
-      <svg viewBox={`0 0 ${width} ${height}`} className="block h-[260px] min-w-[620px] w-full" role="img" aria-label="Approved water consumption trend across the latest reading cycles">
-        <defs>
-          <linearGradient id="dashboard-consumption-area" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#0284c7" stopOpacity="0.28" />
-            <stop offset="100%" stopColor="#0284c7" stopOpacity="0.02" />
-          </linearGradient>
-        </defs>
-        {[1, 0.75, 0.5, 0.25, 0].map((ratio) => {
-          const y = top + (1 - ratio) * plotHeight;
+    <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50/70" role="img" aria-label="Monthly approved water consumption comparison">
+      <div className="grid grid-cols-[minmax(120px,1fr)_auto] gap-3 border-b border-slate-200 bg-white px-4 py-3 text-xs font-semibold uppercase tracking-wide text-slate-500">
+        <span>Monthly approved volume</span>
+        <span>Consumption</span>
+      </div>
+      <div className="divide-y divide-slate-200">
+        {rows.slice().reverse().map((row, index) => {
+          const chronologicalIndex = rows.length - index - 1;
+          const previous = chronologicalIndex > 0 ? rows[chronologicalIndex - 1] : null;
+          const currentTotal = number(row.total);
+          const previousTotal = number(previous?.total);
+          const change = previous && previousTotal ? ((currentTotal - previousTotal) / previousTotal) * 100 : null;
+          const barWidth = Math.max(currentTotal > 0 ? 1.5 : 0, (currentTotal / maximum) * 100);
+          const changeLabel = change == null
+            ? "First available period"
+            : Math.abs(change) >= 10_000
+              ? change > 0 ? "Significantly higher" : "Significantly lower"
+              : `${change > 0 ? "+" : ""}${change.toLocaleString(undefined, { maximumFractionDigits: 1 })}% vs previous`;
           return (
-            <g key={ratio}>
-              <line x1={left} x2={width - right} y1={y} y2={y} stroke="#cbd5e1" strokeDasharray={ratio ? "4 6" : undefined} opacity="0.7" />
-              <text x={left - 9} y={y + 4} textAnchor="end" className="fill-slate-400 text-[10px]">{compact(maximum * ratio)}</text>
-            </g>
+            <div key={String(row.cycleId)} className="grid gap-3 bg-white/70 px-4 py-4 md:grid-cols-[145px_minmax(200px,1fr)_145px] md:items-center">
+              <div>
+                <strong className="block text-sm text-slate-900">{periodLabel(row)}</strong>
+                <span className="mt-1 block text-xs text-slate-500">{number(row.readings).toLocaleString()} approved readings</span>
+              </div>
+              <div>
+                <div className="h-4 overflow-hidden rounded-full bg-slate-200/80">
+                  <div
+                    className={`h-full rounded-full ${index === 0 ? "bg-gradient-to-r from-sky-500 to-cyan-400" : "bg-slate-400"}`}
+                    style={{ width: `${barWidth}%` }}
+                  />
+                </div>
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-slate-500">Average {water(row.average)} per reading</span>
+                  <span className={`rounded-full px-2 py-0.5 font-semibold ${change != null && change > 0 ? "bg-amber-50 text-amber-700" : "bg-emerald-50 text-emerald-700"}`}>{changeLabel}</span>
+                </div>
+              </div>
+              <div className="md:text-right">
+                <strong className="text-lg text-slate-900">{water(currentTotal)}</strong>
+                <span className="mt-0.5 block text-xs text-slate-500">Total approved use</span>
+              </div>
+            </div>
           );
         })}
-        <path d={area} fill="url(#dashboard-consumption-area)" />
-        {points.length > 1 && <polyline points={line} fill="none" stroke="#0284c7" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />}
-        {points.map((point) => (
-          <g key={String(point.cycleId)}>
-            <circle cx={point.x} cy={point.y} r="5" fill="white" stroke="#0284c7" strokeWidth="3">
-              <title>{`${point.cycleName}: ${water(point.total)} across ${number(point.readings).toLocaleString()} approved readings`}</title>
-            </circle>
-            <text x={point.x} y={Math.max(top + 10, point.y - 12)} textAnchor="middle" className="fill-sky-800 text-[10px] font-semibold">{compact(point.total)}</text>
-            <text x={point.x} y={height - 17} textAnchor="middle" className="fill-slate-500 text-[10px]">{cycleLabel(point)}</text>
-          </g>
-        ))}
-        <text x="13" y="15" className="fill-slate-400 text-[10px]">m³</text>
-      </svg>
+      </div>
+    </div>
+  );
+}
+
+function AreaConsumptionLeaderboard({ areas, total, totalAreas }: { areas: Row[]; total: number; totalAreas: number }) {
+  if (!areas.length) {
+    return <div className="grid min-h-44 place-items-center rounded-xl border border-slate-200 bg-slate-50 text-sm text-slate-400">No area consumption data is available.</div>;
+  }
+  const leader = areas[0];
+  return (
+    <div>
+      <div className="mb-4 grid gap-3 sm:grid-cols-3">
+        <div className="rounded-xl border border-sky-100 bg-sky-50 px-4 py-3">
+          <span className="text-xs font-medium text-sky-700">Total approved volume</span>
+          <strong className="mt-1 block text-xl text-slate-900">{water(total)}</strong>
+        </div>
+        <div className="rounded-xl border border-violet-100 bg-violet-50 px-4 py-3">
+          <span className="text-xs font-medium text-violet-700">Areas with recorded use</span>
+          <strong className="mt-1 block text-xl text-slate-900">{totalAreas.toLocaleString()}</strong>
+        </div>
+        <div className="rounded-xl border border-emerald-100 bg-emerald-50 px-4 py-3">
+          <span className="text-xs font-medium text-emerald-700">Leading area</span>
+          <strong className="mt-1 block truncate text-sm text-slate-900" title={String(leader.areaName)}>{leader.areaName}</strong>
+          <span className="mt-0.5 block text-xs font-semibold text-emerald-700">{water(leader.total)}</span>
+        </div>
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+        {areas.map((area, index) => {
+          const share = total ? (number(area.total) / total) * 100 : 0;
+          const isLeader = index === 0;
+          return (
+            <article key={String(area.areaId)} className={`relative overflow-hidden rounded-xl border p-4 ${isLeader ? "border-sky-300 bg-gradient-to-br from-sky-50 to-white shadow-sm" : "border-slate-200 bg-white"}`}>
+              <div className="flex items-start justify-between gap-3">
+                <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-xs font-bold ${isLeader ? "bg-sky-600 text-white" : "bg-slate-100 text-slate-600"}`}>{index + 1}</span>
+                <span className="rounded-full bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-600">{share.toLocaleString(undefined, { maximumFractionDigits: 1 })}%</span>
+              </div>
+              <h3 className="mt-4 truncate text-sm font-semibold text-slate-900" title={String(area.areaName)}>{area.areaName}</h3>
+              <strong className="mt-1 block text-xl text-slate-900">{water(area.total)}</strong>
+              <div className="mt-3 border-t border-slate-100 pt-3 text-xs leading-5 text-slate-500">
+                <span className="block">{number(area.readings).toLocaleString()} approved readings</span>
+                <span className="block">Average {water(area.average)}</span>
+              </div>
+            </article>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -473,7 +515,7 @@ export default function OperationalDashboard() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [updatedAt, setUpdatedAt] = useState<Date>();
-  const [collectionRange, setCollectionRange] = useState("30");
+  const [collectionRange, setCollectionRange] = useState("ALL");
   const [consumptionPeriods, setConsumptionPeriods] = useState("6");
   const [readingMethod, setReadingMethod] = useState("ALL");
   const [areaLimit, setAreaLimit] = useState("5");
@@ -482,7 +524,7 @@ export default function OperationalDashboard() {
   const [consumptionRefreshing, setConsumptionRefreshing] = useState(false);
   const [collectionFiltering, setCollectionFiltering] = useState(false);
 
-  const load = useCallback(async (readingGroupId = "", collectionFrom = "") => {
+  const load = useCallback(async (readingGroupId = "", collectionFrom = "", allCollections = false) => {
     setRefreshing(true);
     setError("");
     const keys: (keyof DashboardData)[] = ["customers", "meters", "readings", "billing", "payments", "arrears", "notifications"];
@@ -491,7 +533,7 @@ export default function OperationalDashboard() {
       api.meterDashboard(),
       api.readingDashboard(readingGroupId ? { billingPeriodGroupId: readingGroupId } : {}),
       api.billingDashboard(),
-      api.paymentDashboard(collectionFrom),
+      api.paymentDashboard(collectionFrom, "", allCollections),
       api.arrearsDashboard(),
       api.notificationDashboard(),
     ].map((request, index) => request.then((value: Row) => {
@@ -514,7 +556,7 @@ export default function OperationalDashboard() {
   }, []);
 
   useEffect(() => {
-    load();
+    load("", "", true);
   }, [load]);
 
   const changePeriodGroup = useCallback(async (value: string) => {
@@ -602,12 +644,14 @@ export default function OperationalDashboard() {
     const rows = data.readings?.consumption?.trend ?? [];
     return rows.slice(-Number(consumptionPeriods));
   }, [consumptionPeriods, data.readings]);
-  const allAreaItems = useMemo(() => (data.readings?.consumption?.byArea ?? []).map((area: Row, index: number) => ({
-    label: String(area.areaName ?? "Unassigned area"),
-    value: number(area.total),
-    color: palette[index % palette.length],
+  const allAreaRows = useMemo(() => (data.readings?.consumption?.byArea ?? []).map((area: Row) => ({
+    ...area,
+    areaName: String(area.areaName ?? "Unassigned area"),
+    total: number(area.total),
+    readings: number(area.readings),
+    average: number(area.average),
   })), [data.readings]);
-  const areaItems = useMemo(() => areaLimit === "ALL" ? allAreaItems : allAreaItems.slice(0, Number(areaLimit)), [allAreaItems, areaLimit]);
+  const areaRows = useMemo(() => areaLimit === "ALL" ? allAreaRows : allAreaRows.slice(0, Number(areaLimit)), [allAreaRows, areaLimit]);
 
   const financialItems = [
     { label: "Current cycle billing", value: number(data.billing?.totalBilling), color: "#0284c7" },
@@ -720,15 +764,15 @@ export default function OperationalDashboard() {
                   <strong className="mt-1 block text-xl text-slate-900">{water(data.readings?.consumption?.highest)}</strong>
                 </div>
                 <div className="rounded-xl bg-amber-50 p-3.5">
-                  <span className="text-xs font-medium text-amber-700">Monthly change</span>
-                  <strong className={`mt-1 block text-xl ${number(data.readings?.consumption?.changePercent) > 0 ? "text-amber-700" : "text-emerald-700"}`}>
-                    {data.readings?.consumption?.changePercent == null
+                  <span className="text-xs font-medium text-amber-700">Change vs previous</span>
+                  <strong className={`mt-1 block text-xl ${number(data.readings?.consumption?.changeAmount) > 0 ? "text-amber-700" : "text-emerald-700"}`}>
+                    {data.readings?.consumption?.changeAmount == null
                       ? "Not available"
-                      : `${number(data.readings.consumption.changePercent) > 0 ? "+" : ""}${compact(data.readings.consumption.changePercent)}%`}
+                      : `${number(data.readings.consumption.changeAmount) > 0 ? "+" : ""}${water(data.readings.consumption.changeAmount)}`}
                   </strong>
                 </div>
               </div>
-              <WaterConsumptionTrend rows={consumptionTrendRows} />
+              <MonthlyConsumptionComparison rows={consumptionTrendRows} />
             </Card>
 
             <Card
@@ -775,20 +819,11 @@ export default function OperationalDashboard() {
               />
             )}
           >
-            <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_230px]">
-              <HorizontalBars items={areaItems} format={water} />
-              <div className="grid content-start gap-3 sm:grid-cols-2 lg:grid-cols-1">
-                <div className="rounded-xl bg-sky-50 p-4">
-                  <span className="text-xs font-medium text-sky-700">Areas with usage</span>
-                  <strong className="mt-1 block text-2xl text-slate-900">{allAreaItems.length.toLocaleString()}</strong>
-                </div>
-                <div className="rounded-xl bg-emerald-50 p-4">
-                  <span className="text-xs font-medium text-emerald-700">Highest-consuming area</span>
-                  <strong className="mt-1 block truncate text-base text-slate-900" title={allAreaItems[0]?.label}>{allAreaItems[0]?.label ?? "Not available"}</strong>
-                  <span className="mt-1 block text-sm font-semibold text-emerald-700">{water(allAreaItems[0]?.value)}</span>
-                </div>
-              </div>
-            </div>
+            <AreaConsumptionLeaderboard
+              areas={areaRows}
+              total={number(data.readings?.consumption?.total)}
+              totalAreas={allAreaRows.length}
+            />
           </Card>
 
           <div className="mt-4 grid gap-4 xl:grid-cols-2">

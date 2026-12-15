@@ -2006,6 +2006,9 @@ readingsRouter.get("/dashboard/summary", async (req, res, next) => {
     const changePercent = latestTrend && previousTrend?.total
       ? Math.round(((latestTrend.total - previousTrend.total) / previousTrend.total) * 1000) / 10
       : null;
+    const changeAmount = latestTrend && previousTrend
+      ? Math.round((latestTrend.total - previousTrend.total) * 1000) / 1000
+      : null;
     res.json({
       cycle,
       totalMeters: eligible.length,
@@ -2025,6 +2028,7 @@ readingsRouter.get("/dashboard/summary", async (req, res, next) => {
         approvedReadings: approvedConsumption.length,
         zeroReadings: approvedConsumption.filter((row) => Number(row.consumption) === 0).length,
         changePercent,
+        changeAmount,
         byType: consumptionByType,
         countByType: consumptionCountByType,
         zeroCountByType,

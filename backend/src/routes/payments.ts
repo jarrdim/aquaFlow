@@ -2185,6 +2185,11 @@ paymentsRouter.post(
 paymentsRouter.get("/dashboard/summary", revenueDashboardViewer, async (req, res, next) => {
   try {
     const now = new Date();
+    const allAvailable = String(req.query.all ?? "").toLowerCase() === "true";
+    const earliestPosted = allAvailable ? await prisma.payment.aggregate({
+      where: { paymentStatus: "POSTED" },
+      _min: { valueDate: true },
+    }) : null;
     const from = req.query.from
       ? day(String(req.query.from))
       : new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
@@ -2194,8 +2199,10 @@ paymentsRouter.get("/dashboard/summary", revenueDashboardViewer, async (req, res
     const to = new Date(finalDay);
     to.setUTCHours(23, 59, 59, 999);
     const paymentWhere = { valueDate: { gte: from, lte: to } };
-    const customRange = Boolean(req.query.from || req.query.to);
-    const trendFrom = customRange
+    const customRange = Boolean(req.query.from || req.query.to || allAvailable);
+    const trendFrom = allAvailable && earliestPosted?._min.valueDate
+      ? day(earliestPosted._min.valueDate.toISOString().slice(0, 10))
+      : customRange
       ? new Date(from)
       : new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
     const trendEnd = new Date(finalDay);

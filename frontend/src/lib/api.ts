@@ -781,9 +781,9 @@ export const api = {
     request(
       `/billing/audit${billingCycleId ? `?billingCycleId=${encodeURIComponent(billingCycleId)}` : ""}`,
     ),
-  paymentDashboard: (from = "", to = "") => {
+  paymentDashboard: (from = "", to = "", all = false) => {
     const query = new URLSearchParams(
-      Object.entries({ from, to }).filter(([, value]) => value),
+      Object.entries({ from, to, all: all ? "true" : "" }).filter(([, value]) => value),
     ).toString();
     return request(`/payments/dashboard/summary${query ? `?${query}` : ""}`);
   },
