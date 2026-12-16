@@ -39,6 +39,12 @@ const configuredOrigins = [
     : ["http://localhost:5173", "http://127.0.0.1:5173"]),
 ].map((value) => value.trim().replace(/\/$/, "")).filter(Boolean);
 const allowedOrigins = new Set(configuredOrigins);
+const hasTurnstileSiteKey = Boolean(process.env.TURNSTILE_SITE_KEY?.trim());
+const hasTurnstileSecretKey = Boolean(process.env.TURNSTILE_SECRET_KEY?.trim());
+
+if (hasTurnstileSiteKey !== hasTurnstileSecretKey) {
+  throw new Error("TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY must be configured together");
+}
 
 if (process.env.NODE_ENV === "production") {
   if (!allowedOrigins.size) {

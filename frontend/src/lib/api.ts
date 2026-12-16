@@ -188,10 +188,11 @@ async function protectedBlobUrl(path: string) {
 
 export const api = {
   getPublicContact: () => request("/settings/public-contact"),
-  login: (username: string, password: string) =>
+  getTurnstileConfig: () => request("/auth/turnstile-config"),
+  login: (username: string, password: string, turnstileToken = "") =>
     request("/auth/login", {
       method: "POST",
-      body: JSON.stringify({ username, password }),
+      body: JSON.stringify({ username, password, ...(turnstileToken ? { turnstileToken } : {}) }),
     }),
   logout: () => request("/auth/logout", { method: "POST", body: "{}" }),
   listCustomers: (search = "", page = 1, status = "", meterAssignment = "") =>

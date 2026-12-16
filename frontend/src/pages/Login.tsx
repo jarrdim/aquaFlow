@@ -1,10 +1,11 @@
-import { FormEvent, useState } from "react";
+import { FormEvent, useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../lib/api";
 import { setSessionUser } from "../lib/api";
 import { SweetAlertToast } from "../components/SweetAlertToast";
 import { usePrivacyMode } from "../lib/privacyMode";
 import { canAccessPath, defaultAuthorizedPath } from "../lib/access";
+import { TurnstileWidget } from "../components/TurnstileWidget";
 
 export default function Login() {
   const { enabled: privacyMode } = usePrivacyMode();
@@ -12,16 +13,38 @@ export default function Login() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [turnstileConfig, setTurnstileConfig] = useState<{ enabled: boolean; siteKey: string } | null>(null);
+  const [turnstileToken, setTurnstileToken] = useState("");
+  const [turnstileReset, setTurnstileReset] = useState(0);
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const sessionExpired = searchParams.get("reason") === "expired";
 
+  useEffect(() => {
+    api.getTurnstileConfig()
+      .then(setTurnstileConfig)
+      .catch(() => {
+        setTurnstileConfig({ enabled: false, siteKey: "" });
+        setError("Login security configuration could not be loaded. Refresh and try again.");
+      });
+  }, []);
+
+  const handleTurnstileToken = useCallback((token: string) => {
+    setTurnstileToken(token);
+    if (token) setError(null);
+  }, []);
+  const handleTurnstileUnavailable = useCallback((message: string) => setError(message), []);
+
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
+    if (turnstileConfig?.enabled && !turnstileToken) {
+      setError("Complete the security verification before signing in.");
+      return;
+    }
     setLoading(true);
     try {
-      const { user } = await api.login(username, password);
+      const { user } = await api.login(username, password, turnstileToken);
       const sessionUser = { ...user, userId: String(user.userId) };
       setSessionUser(sessionUser);
       const requestedPath = searchParams.get("next");
@@ -31,6 +54,7 @@ export default function Login() {
       navigate(next, { replace: true });
     } catch (err: any) {
       setError(err.message ?? "Login failed");
+      if (turnstileConfig?.enabled) setTurnstileReset((value) => value + 1);
     } finally {
       setLoading(false);
     }
@@ -75,10 +99,21 @@ export default function Login() {
           autoComplete="current-password"
         />
 
+        {turnstileConfig?.enabled && turnstileConfig.siteKey && (
+          <div className="mb-4">
+            <TurnstileWidget
+              siteKey={turnstileConfig.siteKey}
+              resetSignal={turnstileReset}
+              onToken={handleTurnstileToken}
+              onUnavailable={handleTurnstileUnavailable}
+            />
+          </div>
+        )}
+
         <SweetAlertToast message={error} type="error" />
 
         <button
-          disabled={loading}
+          disabled={loading || !turnstileConfig || (turnstileConfig.enabled && !turnstileToken)}
           className="w-full bg-aqua-700 hover:bg-aqua-600 text-white rounded-md py-2 text-sm font-medium disabled:opacity-50"
         >
           {loading ? "Signing in..." : "Sign in"}

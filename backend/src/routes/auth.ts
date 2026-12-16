@@ -14,6 +14,7 @@ export const authRouter = Router();
 const loginSchema = z.object({
   username: z.string().trim().min(1).max(200),
   password: z.string().min(1),
+  turnstileToken: z.string().trim().min(1).max(4096).optional(),
 });
 
 const fieldLoginSchema = z.object({
@@ -36,6 +37,27 @@ const FIELD_OFFICER_ROLES = new Set([
   "METER_SUPERVISOR",
   "SUPERVISOR",
 ]);
+
+const turnstileSiteKey = process.env.TURNSTILE_SITE_KEY?.trim() ?? "";
+const turnstileSecretKey = process.env.TURNSTILE_SECRET_KEY?.trim() ?? "";
+const turnstileEnabled = Boolean(turnstileSiteKey && turnstileSecretKey);
+
+async function verifyTurnstileToken(token: string | undefined) {
+  if (!turnstileEnabled) return true;
+  if (!token) return false;
+  const response = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ secret: turnstileSecretKey, response: token }),
+  });
+  if (!response.ok) throw new Error(`Turnstile verification returned HTTP ${response.status}`);
+  const result = await response.json() as { success?: boolean };
+  return result.success === true;
+}
+
+authRouter.get("/turnstile-config", (_req, res) => {
+  res.json({ enabled: turnstileEnabled, siteKey: turnstileEnabled ? turnstileSiteKey : "" });
+});
 
 type SessionUser = {
   userId: bigint;
@@ -264,7 +286,16 @@ authRouter.post("/login", loginLimiter, async (req, res) => {
   if (!parsed.success) {
     return res.status(400).json({ error: "Username or email and password are required" });
   }
-  const { username: identifier, password } = parsed.data;
+  const { username: identifier, password, turnstileToken } = parsed.data;
+
+  try {
+    if (!(await verifyTurnstileToken(turnstileToken))) {
+      return res.status(400).json({ error: "Security verification expired or failed. Please try again." });
+    }
+  } catch (error) {
+    console.error("Turnstile verification failed", error);
+    return res.status(503).json({ error: "Security verification is temporarily unavailable. Please try again." });
+  }
 
   const user = await prisma.user.findFirst({
     where: {
