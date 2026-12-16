@@ -40,7 +40,7 @@ const FIELD_OFFICER_ROLES = new Set([
 
 const turnstileSiteKey = process.env.TURNSTILE_SITE_KEY?.trim() ?? "";
 const turnstileSecretKey = process.env.TURNSTILE_SECRET_KEY?.trim() ?? "";
-const turnstileEnabled = Boolean(turnstileSiteKey && turnstileSecretKey);
+const turnstileEnabled = process.env.TURNSTILE_ENABLED === "true" && Boolean(turnstileSiteKey && turnstileSecretKey);
 
 async function verifyTurnstileToken(token: string | undefined) {
   if (!turnstileEnabled) return true;
