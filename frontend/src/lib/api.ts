@@ -1157,6 +1157,10 @@ export const api = {
     const query = new URLSearchParams(Object.entries(filters).filter(([, value]) => value)).toString();
     return request(`/admin/users${query ? `?${query}` : ""}`);
   },
+  listCustomerAppUsers: (filters: Record<string, string> = {}) => {
+    const query = new URLSearchParams(Object.entries(filters).filter(([, value]) => value)).toString();
+    return request(`/admin/customer-users${query ? `?${query}` : ""}`);
+  },
   createAdminUser: (data: Record<string, unknown>) => request("/admin/users", { method: "POST", body: JSON.stringify(data) }),
   updateAdminUser: (id: string, data: Record<string, unknown>) => request(`/admin/users/${id}`, { method: "PATCH", body: JSON.stringify(data) }),
   deleteAdminUser: (id: string) => request(`/admin/users/${id}`, { method: "DELETE" }),

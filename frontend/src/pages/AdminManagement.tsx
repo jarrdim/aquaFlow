@@ -4,6 +4,7 @@ import { api, getSessionUser } from "../lib/api";
 import { CheckboxMultiSelect } from "../components/CheckboxMultiSelect";
 import { SearchableSelect } from "../components/SearchableSelect";
 import { SweetAlertToast } from "../components/SweetAlertToast";
+import { encodeId } from "../lib/hashids";
 
 type Role = {
   roleId: string;
@@ -44,6 +45,35 @@ type User = {
   twoFactorEnabled: boolean;
   lastLoginAt?: string;
   userRoles: { role: Role }[];
+};
+type CustomerAppUser = {
+  userId: string;
+  username: string;
+  firstName: string;
+  lastName: string;
+  emailAddress: string;
+  phoneNumber?: string;
+  status: string;
+  lastLoginAt?: string;
+  createdAt: string;
+  customer?: {
+    customerId: string;
+    customerNumber: string;
+    customerType: string;
+    firstName?: string;
+    middleName?: string;
+    lastName?: string;
+    organizationName?: string;
+    phoneNumber?: string;
+    emailAddress?: string;
+    status: string;
+  };
+  customerAccountAccess: {
+    accountId: string;
+    isDefault: boolean;
+    accessRole: string;
+    account: { accountNumber: string; accountStatus: string };
+  }[];
 };
 const input =
   "w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-aqua-500 focus:ring-2 focus:ring-aqua-500/20";
@@ -147,8 +177,10 @@ export function AdminDashboard() {
         <>
           <div className="grid gap-4 md:grid-cols-4">
             {[
-              ["Users", data.users],
-              ["Active users", data.activeUsers],
+              ["System users", data.users],
+              ["Active system users", data.activeUsers],
+              ["Customer app users", data.customerUsers],
+              ["Customers logged in", data.customersLoggedIn],
               ["Roles", data.roles],
               ["Permissions", data.permissions],
             ].map(([label, value]) => (
@@ -168,9 +200,14 @@ export function AdminDashboard() {
           <div className="grid gap-4 md:grid-cols-3">
             {[
               [
-                "User accounts",
-                "Create staff users, reset access and assign roles.",
+                "System users",
+                "Create staff and administrator users, reset access and assign roles.",
                 "/admin/users",
+              ],
+              [
+                "Customer app users",
+                "Review customer portal access and successful app logins.",
+                "/admin/customer-users",
               ],
               [
                 "Roles",
@@ -365,14 +402,14 @@ export function UserAdministration() {
   };
   if (!isAdmin())
     return (
-      <Shell title="User administration" subtitle="Manage staff access">
+      <Shell title="System user administration" subtitle="Manage staff and administrator access">
         <NoAccess />
       </Shell>
     );
   return (
     <Shell
-      title="User administration"
-      subtitle="Create accounts, manage status and assign one or more roles"
+      title="System user administration"
+      subtitle="Create staff and administrator accounts, manage status and assign roles"
       action={
         <button
           className="inline-flex items-center gap-2 rounded-xl bg-aqua-700 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-aqua-800 focus:outline-none focus:ring-2 focus:ring-aqua-500 focus:ring-offset-2"
@@ -390,7 +427,7 @@ export function UserAdministration() {
       <Notice error={error} success={success} />
       <div className="grid gap-3 sm:grid-cols-3">
         <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Total users</p>
+          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">System users</p>
           <p className="mt-1 text-2xl font-bold tracking-tight text-slate-900">{total.toLocaleString()}</p>
         </div>
         <div className="rounded-2xl border border-emerald-100 bg-emerald-50/60 p-4 shadow-sm">
@@ -416,8 +453,8 @@ export function UserAdministration() {
         title={
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <p className="text-base font-bold text-slate-900">User directory</p>
-              <p className="mt-0.5 text-xs font-normal text-slate-500">Users with assigned roles are shown first.</p>
+              <p className="text-base font-bold text-slate-900">System user directory</p>
+              <p className="mt-0.5 text-xs font-normal text-slate-500">Only staff and system administrators are shown here.</p>
             </div>
             <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">
               {total.toLocaleString()} {total === 1 ? "account" : "accounts"}
@@ -784,6 +821,227 @@ export function UserAdministration() {
           </form>
         </div>
       )}
+    </Shell>
+  );
+}
+
+export function CustomerAppUsers() {
+  const [users, setUsers] = useState<CustomerAppUser[]>([]);
+  const [summary, setSummary] = useState({ total: 0, loggedIn: 0, neverLoggedIn: 0 });
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [pages, setPages] = useState(1);
+  const [q, setQ] = useState("");
+  const [filterStatus, setFilterStatus] = useState("");
+  const [loginActivity, setLoginActivity] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const response = await api.listCustomerAppUsers({
+        q,
+        status: filterStatus,
+        loginActivity,
+        page: String(page),
+        take: "25",
+      });
+      setUsers(response.data);
+      setSummary(response.summary);
+      setTotal(response.total);
+      setPages(response.pages);
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [q, filterStatus, loginActivity, page]);
+
+  useEffect(() => {
+    if (isAdmin()) void load();
+  }, [load]);
+
+  if (!isAdmin()) {
+    return (
+      <Shell title="Customer app users" subtitle="Review customer access and login activity">
+        <NoAccess />
+      </Shell>
+    );
+  }
+
+  return (
+    <Shell
+      title="Customer app users"
+      subtitle="Customer portal accounts are kept separate from staff and system administrators"
+      action={
+        <Link
+          to="/customers"
+          className="inline-flex items-center rounded-xl bg-aqua-700 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-aqua-800"
+        >
+          Manage customers
+        </Link>
+      }
+    >
+      <Notice error={error} success="" />
+      <div className="grid gap-3 sm:grid-cols-3">
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Customer app users</p>
+          <p className="mt-1 text-2xl font-bold tracking-tight text-slate-900">{summary.total.toLocaleString()}</p>
+        </div>
+        <div className="rounded-2xl border border-emerald-100 bg-emerald-50/60 p-4 shadow-sm">
+          <p className="text-xs font-semibold uppercase tracking-wide text-emerald-700">Have logged in</p>
+          <p className="mt-1 text-2xl font-bold tracking-tight text-emerald-950">{summary.loggedIn.toLocaleString()}</p>
+        </div>
+        <div className="rounded-2xl border border-amber-100 bg-amber-50/60 p-4 shadow-sm">
+          <p className="text-xs font-semibold uppercase tracking-wide text-amber-700">Never logged in</p>
+          <p className="mt-1 text-2xl font-bold tracking-tight text-amber-950">{summary.neverLoggedIn.toLocaleString()}</p>
+        </div>
+      </div>
+
+      <Card
+        title={
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-base font-bold text-slate-900">Customer login directory</p>
+              <p className="mt-0.5 text-xs font-normal text-slate-500">Last login is recorded after a successful customer app sign-in.</p>
+            </div>
+            <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">
+              {total.toLocaleString()} {total === 1 ? "account" : "accounts"}
+            </span>
+          </div>
+        }
+      >
+        <div className="mb-5 rounded-xl border border-slate-200 bg-slate-50/80 p-3">
+          <div className="grid gap-3 md:grid-cols-[minmax(260px,1fr)_200px_210px_auto]">
+            <label className="relative block">
+              <span className="sr-only">Search customer app users</span>
+              <input
+                className={`${input} pl-3`}
+                placeholder="Search customer, login ID or water account"
+                value={q}
+                onChange={(event) => { setQ(event.target.value); setPage(1); }}
+              />
+            </label>
+            <SearchableSelect
+              aria-label="Filter by account status"
+              className={input}
+              value={filterStatus}
+              onChange={(event) => { setFilterStatus(event.target.value); setPage(1); }}
+            >
+              <option value="">All statuses</option>
+              {['ACTIVE', 'INACTIVE', 'SUSPENDED', 'PENDING'].map((value) => <option key={value}>{value}</option>)}
+            </SearchableSelect>
+            <SearchableSelect
+              aria-label="Filter by login activity"
+              className={input}
+              value={loginActivity}
+              onChange={(event) => { setLoginActivity(event.target.value); setPage(1); }}
+            >
+              <option value="">All login activity</option>
+              <option value="LOGGED_IN">Have logged in</option>
+              <option value="NEVER">Never logged in</option>
+            </SearchableSelect>
+            {(q || filterStatus || loginActivity) && (
+              <button
+                type="button"
+                className="rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 transition hover:bg-white hover:text-slate-900"
+                onClick={() => { setQ(""); setFilterStatus(""); setLoginActivity(""); setPage(1); }}
+              >
+                Clear
+              </button>
+            )}
+          </div>
+        </div>
+
+        {loading ? (
+          <Loader />
+        ) : users.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-300 px-6 py-12 text-center">
+            <p className="font-semibold text-slate-800">No customer app users found</p>
+            <p className="mt-1 text-sm text-slate-500">Try changing the search or filters.</p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto rounded-xl border border-slate-200">
+            <table className="w-full text-left text-sm">
+              <thead className="bg-slate-50/90 text-[11px] uppercase tracking-wider text-slate-500">
+                <tr>
+                  {['Customer', 'App login', 'Linked accounts', 'Last login', 'Status', 'Action'].map((heading) => (
+                    <th key={heading} className="whitespace-nowrap px-4 py-3.5 font-semibold">{heading}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 bg-white">
+                {users.map((user) => {
+                  const customerName = user.customer
+                    ? user.customer.customerType === "ORGANIZATION"
+                      ? user.customer.organizationName || `${user.firstName} ${user.lastName}`
+                      : [user.customer.firstName, user.customer.middleName, user.customer.lastName].filter(Boolean).join(" ")
+                    : `${user.firstName} ${user.lastName}`;
+                  return (
+                    <tr key={user.userId} className="transition hover:bg-aqua-50/40">
+                      <td className="px-4 py-3">
+                        <div className="min-w-52 font-semibold text-slate-900">{customerName}</div>
+                        <div className="mt-0.5 text-xs text-slate-500">{user.customer?.customerNumber || "Customer record unavailable"}</div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="font-medium text-slate-700">{user.username}</div>
+                        <div className="mt-0.5 text-xs text-slate-500">{user.phoneNumber || user.customer?.phoneNumber || "No phone"}</div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="min-w-44 font-semibold text-slate-700">
+                          {user.customerAccountAccess.length.toLocaleString()} linked
+                        </div>
+                        <div className="mt-0.5 max-w-56 truncate text-xs text-slate-500" title={user.customerAccountAccess.map((access) => access.account.accountNumber).join(", ")}>
+                          {user.customerAccountAccess.map((access) => access.account.accountNumber).join(", ") || "No active water account"}
+                        </div>
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3">
+                        {user.lastLoginAt ? (
+                          <div>
+                            <div className="font-semibold text-emerald-700">Has logged in</div>
+                            <div className="mt-0.5 text-xs text-slate-500">{new Date(user.lastLoginAt).toLocaleString()}</div>
+                          </div>
+                        ) : (
+                          <div>
+                            <div className="font-semibold text-amber-700">Never logged in</div>
+                            <div className="mt-0.5 text-xs text-slate-500">Access created {new Date(user.createdAt).toLocaleDateString()}</div>
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-4 py-3">
+                        <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-bold tracking-wide ${user.status === "ACTIVE" ? "bg-emerald-50 text-emerald-700" : user.status === "SUSPENDED" ? "bg-red-50 text-red-700" : "bg-slate-100 text-slate-600"}`}>
+                          <span className="h-1.5 w-1.5 rounded-full bg-current opacity-70" />
+                          {user.status}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3">
+                        {user.customer ? (
+                          <Link
+                            to={`/customers/${encodeId(user.customer.customerId)}`}
+                            className="whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-aqua-700 transition hover:border-aqua-200 hover:bg-aqua-50"
+                          >
+                            View customer
+                          </Link>
+                        ) : <span className="text-xs text-slate-400">Unavailable</span>}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-sm text-slate-500">
+          <span>Page <strong className="font-semibold text-slate-700">{page}</strong> of {pages}</span>
+          <div className="flex gap-2">
+            <button className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 disabled:opacity-40" disabled={page <= 1} onClick={() => setPage((value) => value - 1)}>Previous</button>
+            <button className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 disabled:opacity-40" disabled={page >= pages} onClick={() => setPage((value) => value + 1)}>Next</button>
+          </div>
+        </div>
+      </Card>
     </Shell>
   );
 }

@@ -133,6 +133,7 @@ import {
 } from "./pages/ArrearsManagement";
 import {
   AdminDashboard,
+  CustomerAppUsers,
   PermissionRegister,
   RoleAdministration,
   UserAdministration,
@@ -475,7 +476,8 @@ const WORK_ORDER_MENU = [
 
 const ADMIN_MENU = [
   ["Administration dashboard", "/admin"],
-  ["Users", "/admin/users"],
+  ["System users", "/admin/users"],
+  ["Customer app users", "/admin/customer-users"],
   ["Roles", "/admin/roles"],
   ["Permissions", "/admin/permissions"],
 ] as const;
@@ -532,7 +534,8 @@ const SETUP_MENU_GROUPS: ReadonlyArray<{
   {
     label: "Users & security",
     items: [
-      ["Users", "/admin/users"],
+      ["System users", "/admin/users"],
+      ["Customer app users", "/admin/customer-users"],
       ["Roles", "/admin/roles"],
       ["Permissions", "/admin/permissions"],
     ],
@@ -617,7 +620,8 @@ const PAGE_HEADING_LABELS = new Map<string, string>([
   ["/work-orders", "Work order management"],
   ["/work-orders/new", "Create work order"],
   ["/admin", "Administration"],
-  ["/admin/users", "User administration"],
+  ["/admin/users", "System user administration"],
+  ["/admin/customer-users", "Customer app users"],
   ["/admin/roles", "Role administration"],
   ["/admin/permissions", "Permission register"],
   ["/settings", "System settings"],
@@ -3186,6 +3190,16 @@ export default function App() {
           <Protected>
             <Shell>
               <UserAdministration />
+            </Shell>
+          </Protected>
+        }
+      />
+      <Route
+        path="/admin/customer-users"
+        element={
+          <Protected>
+            <Shell>
+              <CustomerAppUsers />
             </Shell>
           </Protected>
         }

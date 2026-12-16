@@ -33,13 +33,15 @@ const handlePrismaError = (error: unknown, res: any) => {
 };
 
 adminRouter.get("/dashboard", async (_req, res) => {
-  const [users, activeUsers, roles, permissions] = await Promise.all([
-    prisma.user.count({ where: { status: { not: "DELETED" } } }),
-    prisma.user.count({ where: { status: "ACTIVE" } }),
+  const [users, activeUsers, customerUsers, customersLoggedIn, roles, permissions] = await Promise.all([
+    prisma.user.count({ where: { userType: { in: ["STAFF", "SYSTEM"] }, status: { not: "DELETED" } } }),
+    prisma.user.count({ where: { userType: { in: ["STAFF", "SYSTEM"] }, status: "ACTIVE" } }),
+    prisma.user.count({ where: { userType: "CUSTOMER", status: { not: "DELETED" } } }),
+    prisma.user.count({ where: { userType: "CUSTOMER", status: { not: "DELETED" }, lastLoginAt: { not: null } } }),
     prisma.role.count({ where: { status: "ACTIVE" } }),
     prisma.permission.count(),
   ]);
-  res.json({ users, activeUsers, roles, permissions });
+  res.json({ users, activeUsers, customerUsers, customersLoggedIn, roles, permissions });
 });
 
 adminRouter.get("/users", async (req, res) => {
@@ -49,6 +51,7 @@ adminRouter.get("/users", async (req, res) => {
   const roleId = String(req.query.roleId ?? "").trim();
   const userStatus = String(req.query.status ?? "").trim();
   const where: Prisma.UserWhereInput = {
+    userType: { in: ["STAFF", "SYSTEM"] },
     ...(q ? { OR: [
       { username: { contains: q, mode: "insensitive" } },
       { firstName: { contains: q, mode: "insensitive" } },
@@ -110,6 +113,102 @@ adminRouter.get("/users", async (req, res) => {
   });
 });
 
+adminRouter.get("/customer-users", async (req, res) => {
+  const page = Math.max(1, Number(req.query.page) || 1);
+  const take = Math.min(100, Math.max(10, Number(req.query.take) || 25));
+  const q = String(req.query.q ?? "").trim();
+  const userStatus = String(req.query.status ?? "").trim();
+  const loginActivity = String(req.query.loginActivity ?? "").trim();
+  const baseWhere: Prisma.UserWhereInput = {
+    userType: "CUSTOMER",
+    ...(q ? {
+      OR: [
+        { username: { contains: q, mode: "insensitive" } },
+        { firstName: { contains: q, mode: "insensitive" } },
+        { lastName: { contains: q, mode: "insensitive" } },
+        { emailAddress: { contains: q, mode: "insensitive" } },
+        { phoneNumber: { contains: q } },
+        { customer: { is: { customerNumber: { contains: q, mode: "insensitive" } } } },
+        { customerAccountAccess: { some: { account: { accountNumber: { contains: q, mode: "insensitive" } } } } },
+      ],
+    } : {}),
+    ...(userStatus ? { status: userStatus } : { status: { not: "DELETED" } }),
+  };
+  const where: Prisma.UserWhereInput = {
+    AND: [
+      baseWhere,
+      ...(loginActivity === "LOGGED_IN"
+        ? [{ lastLoginAt: { not: null } }]
+        : loginActivity === "NEVER"
+          ? [{ lastLoginAt: null }]
+          : []),
+    ],
+  };
+  const summaryWhere: Prisma.UserWhereInput = {
+    userType: "CUSTOMER",
+    status: { not: "DELETED" },
+  };
+  const [total, totalCustomerUsers, loggedIn, data] = await Promise.all([
+    prisma.user.count({ where }),
+    prisma.user.count({ where: summaryWhere }),
+    prisma.user.count({ where: { ...summaryWhere, lastLoginAt: { not: null } } }),
+    prisma.user.findMany({
+      where,
+      orderBy: [{ lastLoginAt: { sort: "desc", nulls: "last" } }, { createdAt: "desc" }],
+      skip: (page - 1) * take,
+      take,
+      select: {
+        userId: true,
+        username: true,
+        firstName: true,
+        lastName: true,
+        emailAddress: true,
+        phoneNumber: true,
+        status: true,
+        lastLoginAt: true,
+        createdAt: true,
+        customer: {
+          select: {
+            customerId: true,
+            customerNumber: true,
+            customerType: true,
+            firstName: true,
+            middleName: true,
+            lastName: true,
+            organizationName: true,
+            phoneNumber: true,
+            emailAddress: true,
+            status: true,
+          },
+        },
+        customerAccountAccess: {
+          where: { status: "ACTIVE" },
+          orderBy: [{ isDefault: "desc" }, { account: { accountNumber: "asc" } }],
+          select: {
+            accountId: true,
+            isDefault: true,
+            accessRole: true,
+            account: { select: { accountNumber: true, accountStatus: true } },
+          },
+        },
+      },
+    }),
+  ]);
+
+  res.json({
+    data,
+    total,
+    summary: {
+      total: totalCustomerUsers,
+      loggedIn,
+      neverLoggedIn: totalCustomerUsers - loggedIn,
+    },
+    page,
+    take,
+    pages: Math.max(1, Math.ceil(total / take)),
+  });
+});
+
 const userCreate = z.object({
   username: z.string().trim().min(3).max(80),
   firstName: z.string().trim().min(1).max(100),
@@ -161,6 +260,14 @@ adminRouter.patch("/users/:id", async (req, res) => {
   if (userId.data === BigInt(req.user!.userId) && parsed.data.status && parsed.data.status !== "ACTIVE") {
     return res.status(400).json({ error: "You cannot deactivate your own account" });
   }
+  const existingUser = await prisma.user.findUnique({
+    where: { userId: userId.data },
+    select: { userType: true },
+  });
+  if (!existingUser) return res.status(404).json({ error: "User not found" });
+  if (existingUser.userType === "CUSTOMER") {
+    return res.status(400).json({ error: "Customer app users must be managed from the customer profile" });
+  }
   const { password, ...data } = parsed.data;
   try {
     const user = await prisma.user.update({ where: { userId: userId.data }, data: { ...data, ...(password ? { passwordHash: await bcrypt.hash(password, 10) } : {}) } });
@@ -179,9 +286,12 @@ adminRouter.delete("/users/:id", async (req, res) => {
 
   const user = await prisma.user.findUnique({
     where: { userId: userId.data },
-    select: { userId: true, status: true },
+    select: { userId: true, userType: true, status: true },
   });
   if (!user) return res.status(404).json({ error: "User not found" });
+  if (user.userType === "CUSTOMER") {
+    return res.status(400).json({ error: "Customer app users must be managed from the customer profile" });
+  }
   if (user.status === "DELETED") {
     return res.status(409).json({ error: "This user has already been deleted" });
   }
@@ -225,9 +335,12 @@ adminRouter.delete("/users/:id/permanent", async (req, res) => {
 
   const user = await prisma.user.findUnique({
     where: { userId: userId.data },
-    select: { userId: true, status: true },
+    select: { userId: true, userType: true, status: true },
   });
   if (!user) return res.status(404).json({ error: "User not found" });
+  if (user.userType === "CUSTOMER") {
+    return res.status(400).json({ error: "Customer app users must be managed from the customer profile" });
+  }
   if (user.status !== "DELETED") {
     return res.status(400).json({ error: "Only users already marked as deleted can be permanently removed" });
   }
@@ -260,6 +373,14 @@ adminRouter.put("/users/:id/roles", async (req, res) => {
   });
   if (activeRoleCount !== uniqueRoleIds.length) {
     return res.status(400).json({ error: "Every selected role must be active" });
+  }
+  const targetUser = await prisma.user.findUnique({
+    where: { userId: userId.data },
+    select: { userType: true },
+  });
+  if (!targetUser) return res.status(404).json({ error: "User not found" });
+  if (targetUser.userType === "CUSTOMER") {
+    return res.status(400).json({ error: "Roles can only be assigned to staff and system users" });
   }
   if (userId.data === BigInt(req.user!.userId)) {
     const adminRole = await prisma.role.findUnique({ where: { roleCode: "SYSTEM_ADMIN" } });

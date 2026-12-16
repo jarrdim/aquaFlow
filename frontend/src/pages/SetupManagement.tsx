@@ -56,7 +56,8 @@ const setupGroups: SetupGroup[] = [
   {
     title: "Users & security", eyebrow: "Access control", tone: "bg-rose-50 text-rose-700 ring-rose-100", icon: "security",
     items: [
-      { name: "Users", description: "Staff accounts and access status.", path: "/admin/users" },
+      { name: "System users", description: "Staff and administrator accounts, roles and access status.", path: "/admin/users" },
+      { name: "Customer app users", description: "Customer portal accounts and successful app login activity.", path: "/admin/customer-users" },
       { name: "Roles", description: "Job roles and their permission grants.", path: "/admin/roles" },
       { name: "Permissions", description: "System permission register by module.", path: "/admin/permissions" },
     ],
