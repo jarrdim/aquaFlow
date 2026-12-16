@@ -25,10 +25,45 @@ function evidenceImageSource(item?: Row) {
   return `data:${item?.mimeType || "image/jpeg"};base64,${content}`;
 }
 
-function readingSource(reading: Row) {
-  if ((reading.events ?? []).some((event: Row) => event.eventType === "CUSTOMER_SUBMITTED")) return "Customer submitted";
-  if (reading.fieldOfficer) return "Field staff";
-  return "System / imported";
+function personName(person?: Row) {
+  return person
+    ? [person.firstName, person.lastName].filter(Boolean).join(" ").trim()
+    : "";
+}
+
+function readingAttribution(reading: Row) {
+  const events = reading.events ?? [];
+  const customerEvent = events.find((event: Row) => event.eventType === "CUSTOMER_SUBMITTED");
+  if (customerEvent) {
+    return {
+      source: "Customer entered",
+      name: personName(customerEvent.performer) || customerName(reading) || "Customer",
+      kind: "CUSTOMER",
+    };
+  }
+
+  const captureEvent = events.find((event: Row) =>
+    ["CAPTURED", "DISCONNECTION_READING_POSTED"].includes(event.eventType) && event.performer,
+  );
+  const fieldOfficerName = personName(reading.fieldOfficer?.user);
+  const captureName = personName(captureEvent?.performer);
+  if (fieldOfficerName || captureName) {
+    return {
+      source: "Staff entered",
+      name: fieldOfficerName || captureName,
+      kind: "STAFF",
+    };
+  }
+
+  const syncId = String(reading.syncId ?? "");
+  if (syncId.startsWith("METER_REPLACEMENT:") || syncId.startsWith("METER_REPLACEMENT_BASELINE:")) {
+    const replacementStaffName = personName(reading.approver);
+    if (replacementStaffName) {
+      return { source: "Staff entered", name: replacementStaffName, kind: "STAFF" };
+    }
+  }
+
+  return { source: "System / imported", name: "", kind: "SYSTEM" };
 }
 
 function ReadingEvidenceModal({ reading, onClose }: { reading: Row; onClose: () => void }) {
@@ -5254,6 +5289,7 @@ function ReadingTable({
             </tr>
           ) : items.map((r, index) => {
             const name = customerName(r);
+            const attribution = readingAttribution(r);
             return (
             <tr
               key={r.readingId}
@@ -5352,9 +5388,14 @@ function ReadingTable({
               </td>
               <td className="px-4 py-3.5 text-sm font-medium text-slate-600">
                 <div>{pretty(r.readingType)}</div>
-                <div className={`mt-1 text-[10px] font-bold uppercase tracking-wide ${readingSource(r) === "Customer submitted" ? "text-violet-700" : "text-sky-600"}`}>
-                  {readingSource(r)}
+                <div className={`mt-1 text-[10px] font-bold uppercase tracking-wide ${attribution.kind === "CUSTOMER" ? "text-violet-700" : attribution.kind === "STAFF" ? "text-sky-600" : "text-slate-500"}`}>
+                  {attribution.source}
                 </div>
+                {attribution.name && (
+                  <div className="mt-0.5 max-w-48 truncate text-xs font-semibold text-slate-700" title={attribution.name}>
+                    {attribution.name}
+                  </div>
+                )}
               </td>
               <td className="px-4 py-3.5">
                 <Badge value={r.exceptionType} />
@@ -5487,23 +5528,28 @@ export function ReadingRegister({
       exportExcel(
         exceptions ? "reading-exceptions.xlsx" : "meter-readings.xlsx",
         "Meter Readings",
-        exportItems.map((r: Row) => ({
-          Cycle: r.cycle?.cycleName,
-          Group:
-            r.cycle?.billingPeriodGroup?.groupName ||
-            r.cycle?.billingPeriodGroup?.groupCode ||
-            "",
-          "Reading Date": formatDmyDate(r.readingDate),
-          Meter: r.meter?.meterNumber,
-          Account: r.account?.accountNumber,
-          Customer: customerName(r),
-          Previous: Number(r.previousReading),
-          Current: Number(r.currentReading),
-          Consumption: Number(r.consumption),
-          Type: r.readingType,
-          Exception: r.exceptionType,
-          Approval: r.approvalStatus,
-        })),
+        exportItems.map((r: Row) => {
+          const attribution = readingAttribution(r);
+          return {
+            Cycle: r.cycle?.cycleName,
+            Group:
+              r.cycle?.billingPeriodGroup?.groupName ||
+              r.cycle?.billingPeriodGroup?.groupCode ||
+              "",
+            "Reading Date": formatDmyDate(r.readingDate),
+            Meter: r.meter?.meterNumber,
+            Account: r.account?.accountNumber,
+            Customer: customerName(r),
+            Previous: Number(r.previousReading),
+            Current: Number(r.currentReading),
+            Consumption: Number(r.consumption),
+            Type: r.readingType,
+            "Entry source": attribution.source,
+            "Entered by": attribution.name,
+            Exception: r.exceptionType,
+            Approval: r.approvalStatus,
+          };
+        }),
       );
     } catch (e: any) {
       setError(e.message);
@@ -5688,7 +5734,7 @@ export function ReadingRegister({
               onChange={(e) =>
                 updateFilters({ ...filters, search: e.target.value })
               }
-              placeholder="Meter, account or customer"
+              placeholder="Meter, account, customer or entered by"
             />
           </Field>
           <Field label="Reading date from">
@@ -6171,11 +6217,14 @@ export function ReadingApprovals() {
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-slate-500">Captured by</dt>
+                  <dt className="text-slate-500">Entered by</dt>
                   <dd className="font-medium">
-                    {selected.fieldOfficer
-                      ? `${selected.fieldOfficer.user.firstName} ${selected.fieldOfficer.user.lastName}`
-                      : "Authenticated user"}
+                    {readingAttribution(selected).name || readingAttribution(selected).source}
+                    {readingAttribution(selected).name && (
+                      <span className="mt-0.5 block text-xs font-semibold uppercase tracking-wide text-slate-400">
+                        {readingAttribution(selected).source}
+                      </span>
+                    )}
                   </dd>
                 </div>
                 <div>

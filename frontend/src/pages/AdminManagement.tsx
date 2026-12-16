@@ -531,9 +531,9 @@ export function UserAdministration() {
             <p className="mt-1 text-sm text-slate-500">Try changing the search or filters.</p>
           </div>
         ) : (
-          <div className="overflow-x-auto rounded-xl border border-slate-200">
-            <table className="w-full text-left text-sm">
-              <thead className="bg-slate-50/90 text-[11px] uppercase tracking-wider text-slate-500">
+          <div className="overflow-x-auto rounded-2xl border border-slate-200 shadow-sm">
+            <table className="w-full min-w-[1080px] text-left text-sm">
+              <thead className="bg-slate-50 text-[10px] uppercase tracking-[0.12em] text-slate-500">
                 <tr>
                   {[
                     "User",
@@ -825,15 +825,66 @@ export function UserAdministration() {
   );
 }
 
+function customerAppDisplayName(user: CustomerAppUser) {
+  if (!user.customer) return `${user.firstName} ${user.lastName}`.trim();
+  if (user.customer.customerType === "ORGANIZATION") {
+    return user.customer.organizationName || `${user.firstName} ${user.lastName}`.trim();
+  }
+  return [user.customer.firstName, user.customer.middleName, user.customer.lastName]
+    .filter(Boolean)
+    .join(" ");
+}
+
+function customerAppInitials(name: string) {
+  return name.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join("").toUpperCase() || "CU";
+}
+
+function nairobiDateKey(value: Date) {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Africa/Nairobi",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(value);
+}
+
+function customerLoginLabel(value: string) {
+  const login = new Date(value);
+  const now = new Date();
+  const yesterday = new Date(now.getTime() - 86_400_000);
+  const time = login.toLocaleTimeString("en-KE", {
+    timeZone: "Africa/Nairobi",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+  if (nairobiDateKey(login) === nairobiDateKey(now)) return `Today, ${time}`;
+  if (nairobiDateKey(login) === nairobiDateKey(yesterday)) return `Yesterday, ${time}`;
+  return login.toLocaleString("en-KE", {
+    timeZone: "Africa/Nairobi",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
 export function CustomerAppUsers() {
   const [users, setUsers] = useState<CustomerAppUser[]>([]);
-  const [summary, setSummary] = useState({ total: 0, loggedIn: 0, neverLoggedIn: 0 });
+  const [summary, setSummary] = useState({
+    total: 0,
+    loggedIn: 0,
+    neverLoggedIn: 0,
+    loggedInToday: 0,
+    loggedInYesterday: 0,
+    loggedInLast7Days: 0,
+  });
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [pages, setPages] = useState(1);
   const [q, setQ] = useState("");
   const [filterStatus, setFilterStatus] = useState("");
-  const [loginActivity, setLoginActivity] = useState("");
+  const [loginPeriod, setLoginPeriod] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -844,7 +895,7 @@ export function CustomerAppUsers() {
       const response = await api.listCustomerAppUsers({
         q,
         status: filterStatus,
-        loginActivity,
+        loginPeriod,
         page: String(page),
         take: "25",
       });
@@ -857,7 +908,7 @@ export function CustomerAppUsers() {
     } finally {
       setLoading(false);
     }
-  }, [q, filterStatus, loginActivity, page]);
+  }, [q, filterStatus, loginPeriod, page]);
 
   useEffect(() => {
     if (isAdmin()) void load();
@@ -878,47 +929,72 @@ export function CustomerAppUsers() {
       action={
         <Link
           to="/customers"
-          className="inline-flex items-center rounded-xl bg-aqua-700 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-aqua-800"
+          className="inline-flex items-center gap-2 rounded-xl bg-aqua-700 px-4 py-2.5 text-sm font-bold text-white shadow-lg shadow-sky-200/70 transition hover:-translate-y-0.5 hover:bg-aqua-800"
         >
+          <span className="grid h-5 w-5 place-items-center rounded-full bg-white/15 text-base leading-none">+</span>
           Manage customers
         </Link>
       }
     >
       <Notice error={error} success="" />
-      <div className="grid gap-3 sm:grid-cols-3">
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Customer app users</p>
-          <p className="mt-1 text-2xl font-bold tracking-tight text-slate-900">{summary.total.toLocaleString()}</p>
-        </div>
-        <div className="rounded-2xl border border-emerald-100 bg-emerald-50/60 p-4 shadow-sm">
-          <p className="text-xs font-semibold uppercase tracking-wide text-emerald-700">Have logged in</p>
-          <p className="mt-1 text-2xl font-bold tracking-tight text-emerald-950">{summary.loggedIn.toLocaleString()}</p>
-        </div>
-        <div className="rounded-2xl border border-amber-100 bg-amber-50/60 p-4 shadow-sm">
-          <p className="text-xs font-semibold uppercase tracking-wide text-amber-700">Never logged in</p>
-          <p className="mt-1 text-2xl font-bold tracking-tight text-amber-950">{summary.neverLoggedIn.toLocaleString()}</p>
-        </div>
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        {[
+          { label: "Customer app users", value: summary.total, detail: `${summary.loggedIn.toLocaleString()} have signed in`, period: "", tone: "border-slate-200 bg-white text-slate-900", icon: "users", iconTone: "bg-sky-100 text-sky-700" },
+          { label: "Logged in today", value: summary.loggedInToday, detail: "Successful sign-ins today", period: "TODAY", tone: "border-emerald-100 bg-gradient-to-br from-emerald-50 to-white text-emerald-950", icon: "today", iconTone: "bg-emerald-100 text-emerald-700" },
+          { label: "Active in 7 days", value: summary.loggedInLast7Days, detail: `${summary.loggedInYesterday.toLocaleString()} signed in yesterday`, period: "LAST_7_DAYS", tone: "border-violet-100 bg-gradient-to-br from-violet-50 to-white text-violet-950", icon: "trend", iconTone: "bg-violet-100 text-violet-700" },
+          { label: "Never logged in", value: summary.neverLoggedIn, detail: "Access created but unused", period: "NEVER", tone: "border-amber-100 bg-gradient-to-br from-amber-50 to-white text-amber-950", icon: "idle", iconTone: "bg-amber-100 text-amber-700" },
+        ].map((card) => (
+          <button
+            type="button"
+            key={card.label}
+            onClick={() => { setLoginPeriod(card.period); setPage(1); }}
+            className={`group flex items-center gap-4 rounded-2xl border p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:shadow-md ${card.tone} ${loginPeriod === card.period ? "ring-2 ring-aqua-500 ring-offset-2" : ""}`}
+          >
+            <span className={`grid h-12 w-12 shrink-0 place-items-center rounded-2xl ${card.iconTone}`}>
+              {card.icon === "users" ? (
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-6 w-6"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" /></svg>
+              ) : card.icon === "today" ? (
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-6 w-6"><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M16 3v4M8 3v4M3 11h18" /><path d="m9 16 2 2 4-4" /></svg>
+              ) : card.icon === "trend" ? (
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-6 w-6"><path d="m3 17 6-6 4 4 8-8" /><path d="M15 7h6v6" /></svg>
+              ) : (
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-6 w-6"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>
+              )}
+            </span>
+            <span className="min-w-0">
+              <span className="block text-[11px] font-extrabold uppercase tracking-[0.12em] opacity-65">{card.label}</span>
+              <span className="mt-0.5 block text-2xl font-extrabold tracking-tight">{card.value.toLocaleString()}</span>
+              <span className="mt-0.5 block truncate text-xs font-medium opacity-60">{card.detail}</span>
+            </span>
+          </button>
+        ))}
       </div>
 
       <Card
         title={
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <p className="text-base font-bold text-slate-900">Customer login directory</p>
-              <p className="mt-0.5 text-xs font-normal text-slate-500">Last login is recorded after a successful customer app sign-in.</p>
+            <div className="flex items-center gap-3">
+              <span className="grid h-10 w-10 place-items-center rounded-xl bg-aqua-50 text-aqua-700 ring-1 ring-aqua-100">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-5 w-5"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" /><path d="m10 17 5-5-5-5M15 12H3" /></svg>
+              </span>
+              <div>
+                <p className="text-base font-bold text-slate-900">Customer login activity</p>
+                <p className="mt-0.5 text-xs font-normal text-slate-500">Explore successful customer app sign-ins and linked accounts.</p>
+              </div>
             </div>
-            <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">
+            <span className="rounded-full bg-slate-100 px-3 py-1.5 text-xs font-bold text-slate-600 ring-1 ring-slate-200">
               {total.toLocaleString()} {total === 1 ? "account" : "accounts"}
             </span>
           </div>
         }
       >
-        <div className="mb-5 rounded-xl border border-slate-200 bg-slate-50/80 p-3">
-          <div className="grid gap-3 md:grid-cols-[minmax(260px,1fr)_200px_210px_auto]">
+        <div className="mb-5 overflow-hidden rounded-2xl border border-slate-200 bg-slate-50/70">
+          <div className="grid gap-3 p-3 md:grid-cols-[minmax(280px,1fr)_210px_auto]">
             <label className="relative block">
               <span className="sr-only">Search customer app users</span>
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"><circle cx="11" cy="11" r="7" /><path d="m20 20-4-4" /></svg>
               <input
-                className={`${input} pl-3`}
+                className={`${input} rounded-xl bg-white pl-10`}
                 placeholder="Search customer, login ID or water account"
                 value={q}
                 onChange={(event) => { setQ(event.target.value); setPage(1); }}
@@ -926,32 +1002,43 @@ export function CustomerAppUsers() {
             </label>
             <SearchableSelect
               aria-label="Filter by account status"
-              className={input}
+              className={`${input} rounded-xl bg-white`}
               value={filterStatus}
               onChange={(event) => { setFilterStatus(event.target.value); setPage(1); }}
             >
               <option value="">All statuses</option>
               {['ACTIVE', 'INACTIVE', 'SUSPENDED', 'PENDING'].map((value) => <option key={value}>{value}</option>)}
             </SearchableSelect>
-            <SearchableSelect
-              aria-label="Filter by login activity"
-              className={input}
-              value={loginActivity}
-              onChange={(event) => { setLoginActivity(event.target.value); setPage(1); }}
-            >
-              <option value="">All login activity</option>
-              <option value="LOGGED_IN">Have logged in</option>
-              <option value="NEVER">Never logged in</option>
-            </SearchableSelect>
-            {(q || filterStatus || loginActivity) && (
+            {(q || filterStatus || loginPeriod) && (
               <button
                 type="button"
-                className="rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 transition hover:bg-white hover:text-slate-900"
-                onClick={() => { setQ(""); setFilterStatus(""); setLoginActivity(""); setPage(1); }}
+                className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-bold text-slate-600 shadow-sm transition hover:border-red-200 hover:bg-red-50 hover:text-red-700"
+                onClick={() => { setQ(""); setFilterStatus(""); setLoginPeriod(""); setPage(1); }}
               >
-                Clear
+                Clear filters
               </button>
             )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2 border-t border-slate-200 bg-white/70 px-3 py-3">
+            <span className="mr-1 text-[11px] font-extrabold uppercase tracking-wider text-slate-400">Login activity</span>
+            {[
+              ["", "All"],
+              ["TODAY", "Today"],
+              ["YESTERDAY", "Yesterday"],
+              ["LAST_7_DAYS", "Last 7 days"],
+              ["LAST_30_DAYS", "Last 30 days"],
+              ["LOGGED_IN", "Ever logged in"],
+              ["NEVER", "Never"],
+            ].map(([value, label]) => (
+              <button
+                key={value || "ALL"}
+                type="button"
+                onClick={() => { setLoginPeriod(value); setPage(1); }}
+                className={`rounded-full px-3 py-1.5 text-xs font-bold transition ${loginPeriod === value ? "bg-aqua-700 text-white shadow-sm" : "border border-slate-200 bg-white text-slate-600 hover:border-aqua-200 hover:bg-aqua-50 hover:text-aqua-800"}`}
+              >
+                {label}
+              </button>
+            ))}
           </div>
         </div>
 
@@ -974,39 +1061,58 @@ export function CustomerAppUsers() {
               </thead>
               <tbody className="divide-y divide-slate-100 bg-white">
                 {users.map((user) => {
-                  const customerName = user.customer
-                    ? user.customer.customerType === "ORGANIZATION"
-                      ? user.customer.organizationName || `${user.firstName} ${user.lastName}`
-                      : [user.customer.firstName, user.customer.middleName, user.customer.lastName].filter(Boolean).join(" ")
-                    : `${user.firstName} ${user.lastName}`;
+                  const customerName = customerAppDisplayName(user);
                   return (
-                    <tr key={user.userId} className="transition hover:bg-aqua-50/40">
-                      <td className="px-4 py-3">
-                        <div className="min-w-52 font-semibold text-slate-900">{customerName}</div>
-                        <div className="mt-0.5 text-xs text-slate-500">{user.customer?.customerNumber || "Customer record unavailable"}</div>
-                      </td>
-                      <td className="px-4 py-3">
-                        <div className="font-medium text-slate-700">{user.username}</div>
-                        <div className="mt-0.5 text-xs text-slate-500">{user.phoneNumber || user.customer?.phoneNumber || "No phone"}</div>
-                      </td>
-                      <td className="px-4 py-3">
-                        <div className="min-w-44 font-semibold text-slate-700">
-                          {user.customerAccountAccess.length.toLocaleString()} linked
-                        </div>
-                        <div className="mt-0.5 max-w-56 truncate text-xs text-slate-500" title={user.customerAccountAccess.map((access) => access.account.accountNumber).join(", ")}>
-                          {user.customerAccountAccess.map((access) => access.account.accountNumber).join(", ") || "No active water account"}
+                    <tr key={user.userId} className="group transition hover:bg-sky-50/60">
+                      <td className="px-4 py-3.5">
+                        <div className="flex min-w-64 items-center gap-3">
+                          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-gradient-to-br from-aqua-100 to-violet-100 text-xs font-extrabold text-aqua-800 ring-1 ring-aqua-100">
+                            {customerAppInitials(customerName)}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="truncate font-bold text-slate-900">{customerName}</div>
+                            <div className="mt-0.5 text-xs font-medium text-slate-500">{user.customer?.customerNumber || "Customer record unavailable"}</div>
+                          </div>
                         </div>
                       </td>
-                      <td className="whitespace-nowrap px-4 py-3">
+                      <td className="px-4 py-3.5">
+                        <div className="inline-flex rounded-lg bg-slate-100 px-2 py-1 font-mono text-xs font-bold text-slate-700">{user.username}</div>
+                        <div className="mt-1.5 flex items-center gap-1.5 text-xs text-slate-500">
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-3.5 w-3.5"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.8 19.8 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.12 4.18 2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.69 2.8a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.9.33 1.84.56 2.8.69A2 2 0 0 1 22 16.92Z" /></svg>
+                          {user.phoneNumber || user.customer?.phoneNumber || "No phone"}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <div className="flex min-w-48 flex-wrap gap-1.5" title={user.customerAccountAccess.map((access) => access.account.accountNumber).join(", ")}>
+                          {user.customerAccountAccess.slice(0, 2).map((access) => (
+                            <span key={access.accountId} className="inline-flex items-center gap-1.5 rounded-full border border-sky-100 bg-sky-50 px-2.5 py-1 text-xs font-bold text-sky-700">
+                              <span className="h-1.5 w-1.5 rounded-full bg-sky-500" />{access.account.accountNumber}
+                            </span>
+                          ))}
+                          {user.customerAccountAccess.length > 2 && <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-600">+{user.customerAccountAccess.length - 2}</span>}
+                          {!user.customerAccountAccess.length && <span className="text-xs font-medium text-slate-400">No active water account</span>}
+                        </div>
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3.5">
                         {user.lastLoginAt ? (
-                          <div>
-                            <div className="font-semibold text-emerald-700">Has logged in</div>
-                            <div className="mt-0.5 text-xs text-slate-500">{new Date(user.lastLoginAt).toLocaleString()}</div>
+                          <div className="flex items-center gap-2.5">
+                            <span className="relative flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
+                              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="h-4 w-4"><path d="m5 12 4 4L19 6" /></svg>
+                            </span>
+                            <div>
+                              <div className="font-bold text-slate-800">{customerLoginLabel(user.lastLoginAt)}</div>
+                              <div className="mt-0.5 text-[11px] font-semibold text-emerald-600">Successful app login</div>
+                            </div>
                           </div>
                         ) : (
-                          <div>
-                            <div className="font-semibold text-amber-700">Never logged in</div>
-                            <div className="mt-0.5 text-xs text-slate-500">Access created {new Date(user.createdAt).toLocaleDateString()}</div>
+                          <div className="flex items-center gap-2.5">
+                            <span className="grid h-9 w-9 place-items-center rounded-xl bg-amber-50 text-amber-600">
+                              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-4 w-4"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>
+                            </span>
+                            <div>
+                              <div className="font-bold text-amber-700">Never logged in</div>
+                              <div className="mt-0.5 text-[11px] text-slate-500">Access created {new Date(user.createdAt).toLocaleDateString("en-KE")}</div>
+                            </div>
                           </div>
                         )}
                       </td>
@@ -1020,9 +1126,9 @@ export function CustomerAppUsers() {
                         {user.customer ? (
                           <Link
                             to={`/customers/${encodeId(user.customer.customerId)}`}
-                            className="whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-aqua-700 transition hover:border-aqua-200 hover:bg-aqua-50"
+                            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-aqua-700 shadow-sm transition group-hover:border-aqua-200 hover:bg-aqua-50"
                           >
-                            View customer
+                            View profile <span aria-hidden="true">→</span>
                           </Link>
                         ) : <span className="text-xs text-slate-400">Unavailable</span>}
                       </td>
@@ -1034,11 +1140,11 @@ export function CustomerAppUsers() {
           </div>
         )}
 
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-sm text-slate-500">
-          <span>Page <strong className="font-semibold text-slate-700">{page}</strong> of {pages}</span>
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-50 px-3 py-2.5 text-sm text-slate-500">
+          <span>Page <strong className="font-bold text-slate-800">{page}</strong> of {pages} · {total.toLocaleString()} matching</span>
           <div className="flex gap-2">
-            <button className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 disabled:opacity-40" disabled={page <= 1} onClick={() => setPage((value) => value - 1)}>Previous</button>
-            <button className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 disabled:opacity-40" disabled={page >= pages} onClick={() => setPage((value) => value + 1)}>Next</button>
+            <button className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-bold text-slate-700 shadow-sm transition hover:border-aqua-200 hover:bg-aqua-50 disabled:opacity-40" disabled={page <= 1} onClick={() => setPage((value) => value - 1)}>← Previous</button>
+            <button className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-bold text-slate-700 shadow-sm transition hover:border-aqua-200 hover:bg-aqua-50 disabled:opacity-40" disabled={page >= pages} onClick={() => setPage((value) => value + 1)}>Next →</button>
           </div>
         </div>
       </Card>

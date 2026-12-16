@@ -113,12 +113,37 @@ adminRouter.get("/users", async (req, res) => {
   });
 });
 
+function nairobiDayStart(offsetDays = 0) {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Africa/Nairobi",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+  const start = new Date(`${values.year}-${values.month}-${values.day}T00:00:00.000+03:00`);
+  start.setUTCDate(start.getUTCDate() + offsetDays);
+  return start;
+}
+
 adminRouter.get("/customer-users", async (req, res) => {
   const page = Math.max(1, Number(req.query.page) || 1);
   const take = Math.min(100, Math.max(10, Number(req.query.take) || 25));
   const q = String(req.query.q ?? "").trim();
   const userStatus = String(req.query.status ?? "").trim();
   const loginActivity = String(req.query.loginActivity ?? "").trim();
+  const loginPeriod = String(req.query.loginPeriod ?? loginActivity).trim().toUpperCase();
+  const todayStart = nairobiDayStart();
+  const tomorrowStart = nairobiDayStart(1);
+  const yesterdayStart = nairobiDayStart(-1);
+  const loginPeriodFilter: Prisma.UserWhereInput | undefined =
+    loginPeriod === "TODAY" ? { lastLoginAt: { gte: todayStart, lt: tomorrowStart } }
+      : loginPeriod === "YESTERDAY" ? { lastLoginAt: { gte: yesterdayStart, lt: todayStart } }
+        : loginPeriod === "LAST_7_DAYS" ? { lastLoginAt: { gte: nairobiDayStart(-6), lt: tomorrowStart } }
+          : loginPeriod === "LAST_30_DAYS" ? { lastLoginAt: { gte: nairobiDayStart(-29), lt: tomorrowStart } }
+            : loginPeriod === "LOGGED_IN" ? { lastLoginAt: { not: null } }
+              : loginPeriod === "NEVER" ? { lastLoginAt: null }
+                : undefined;
   const baseWhere: Prisma.UserWhereInput = {
     userType: "CUSTOMER",
     ...(q ? {
@@ -137,21 +162,20 @@ adminRouter.get("/customer-users", async (req, res) => {
   const where: Prisma.UserWhereInput = {
     AND: [
       baseWhere,
-      ...(loginActivity === "LOGGED_IN"
-        ? [{ lastLoginAt: { not: null } }]
-        : loginActivity === "NEVER"
-          ? [{ lastLoginAt: null }]
-          : []),
+      ...(loginPeriodFilter ? [loginPeriodFilter] : []),
     ],
   };
   const summaryWhere: Prisma.UserWhereInput = {
     userType: "CUSTOMER",
     status: { not: "DELETED" },
   };
-  const [total, totalCustomerUsers, loggedIn, data] = await Promise.all([
+  const [total, totalCustomerUsers, loggedIn, loggedInToday, loggedInYesterday, loggedInLast7Days, data] = await Promise.all([
     prisma.user.count({ where }),
     prisma.user.count({ where: summaryWhere }),
     prisma.user.count({ where: { ...summaryWhere, lastLoginAt: { not: null } } }),
+    prisma.user.count({ where: { ...summaryWhere, lastLoginAt: { gte: todayStart, lt: tomorrowStart } } }),
+    prisma.user.count({ where: { ...summaryWhere, lastLoginAt: { gte: yesterdayStart, lt: todayStart } } }),
+    prisma.user.count({ where: { ...summaryWhere, lastLoginAt: { gte: nairobiDayStart(-6), lt: tomorrowStart } } }),
     prisma.user.findMany({
       where,
       orderBy: [{ lastLoginAt: { sort: "desc", nulls: "last" } }, { createdAt: "desc" }],
@@ -202,6 +226,9 @@ adminRouter.get("/customer-users", async (req, res) => {
       total: totalCustomerUsers,
       loggedIn,
       neverLoggedIn: totalCustomerUsers - loggedIn,
+      loggedInToday,
+      loggedInYesterday,
+      loggedInLast7Days,
     },
     page,
     take,

@@ -1598,6 +1598,16 @@ readingsRouter.get("/", async (req, res, next) => {
         { account: { customer: { middleName: { contains: search, mode: "insensitive" } } } },
         { account: { customer: { lastName: { contains: search, mode: "insensitive" } } } },
         { account: { customer: { organizationName: { contains: search, mode: "insensitive" } } } },
+        { fieldOfficer: { user: { OR: [
+          { firstName: { contains: search, mode: "insensitive" } },
+          { lastName: { contains: search, mode: "insensitive" } },
+          { username: { contains: search, mode: "insensitive" } },
+        ] } } },
+        { events: { some: { performer: { is: { OR: [
+          { firstName: { contains: search, mode: "insensitive" } },
+          { lastName: { contains: search, mode: "insensitive" } },
+          { username: { contains: search, mode: "insensitive" } },
+        ] } } } } },
       ] } : {}),
     };
     if (exportMode) {
@@ -1610,8 +1620,20 @@ readingsRouter.get("/", async (req, res, next) => {
           currentReading: true,
           consumption: true,
           readingType: true,
+          syncId: true,
           exceptionType: true,
           approvalStatus: true,
+          fieldOfficer: {
+            select: { user: { select: { firstName: true, lastName: true, userType: true } } },
+          },
+          approver: { select: { firstName: true, lastName: true, userType: true } },
+          events: {
+            select: {
+              eventType: true,
+              performer: { select: { firstName: true, lastName: true, userType: true } },
+            },
+            orderBy: { createdAt: "desc" },
+          },
           cycle: {
             select: {
               cycleName: true,
