@@ -1236,6 +1236,13 @@ export const api = {
     request(`/connections/${id}/action`, { method: "PATCH", body: JSON.stringify(data) }),
   sendConnectionStk: (id: string, data: Record<string, unknown>) =>
     request(`/connections/${id}/stk`, { method: "POST", body: JSON.stringify(data) }),
+  sendConnectionPaymentLink: (id: string) =>
+    request(`/connections/${id}/payment-link`, { method: "POST", body: "{}" }),
+  updateConnectionContact: (id: string, phoneNumber: string) =>
+    request(`/connections/${id}/contact`, {
+      method: "PATCH",
+      body: JSON.stringify({ phoneNumber }),
+    }),
   listConnectionC2bPayments: (id: string, reference = "") =>
     request(`/connections/${id}/c2b-payments${reference ? `?reference=${encodeURIComponent(reference)}` : ""}`),
   listConnectionCustomerCandidates: (id: string, search = "") =>

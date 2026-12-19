@@ -3,10 +3,15 @@ import { Link, useParams } from "react-router-dom";
 import { api } from "../lib/api";
 
 type PaymentDetails = {
+  paymentKind?: "ACCOUNT" | "NEW_CONNECTION";
   accountNumber: string;
+  purposeReference?: string;
   customerName: string;
   phoneNumber: string;
   outstandingBalance: number;
+  quotationTotal?: number;
+  amountPaid?: number;
+  paybillNumber?: string;
   noticeNumber: string;
   paymentDeadline?: string;
 };
@@ -28,6 +33,10 @@ function customerSafeError(reason: unknown, stage: PaymentErrorStage) {
     return "This payment link is invalid. Please use the latest link sent to you by Samdamte.";
   if (/account has no outstanding balance/i.test(message))
     return "This account has no outstanding balance. No payment is required.";
+  if (/fully paid/i.test(message))
+    return "This connection quotation has been fully paid. Thank you.";
+  if (/contact phone changed|payment link was replaced/i.test(message))
+    return "This payment link has been replaced. Please use the latest link sent by Samdamte.";
   if (/amount cannot exceed/i.test(message)) return message;
   if (/active customer account not found|payable customer account not found|approved payment notice not found/i.test(message))
     return "This payment link is no longer available. Please contact Samdamte for assistance.";
@@ -113,7 +122,7 @@ export default function PublicPaymentPage() {
         <section className="px-5 py-5 sm:px-8 sm:py-7">
           <div className="mb-4 sm:mb-6">
             <p className="text-xs font-bold uppercase tracking-[0.16em] text-aqua-700">Secure M-Pesa payment</p>
-            <h1 className="mt-2 text-2xl font-extrabold">Pay your water account</h1>
+            <h1 className="mt-2 text-2xl font-extrabold">{details?.paymentKind === "NEW_CONNECTION" ? "Pay your connection quotation" : "Pay your water account"}</h1>
             <p className="mt-1 text-sm text-slate-500">Confirm the details below, then approve the prompt sent to your phone.</p>
           </div>
 
@@ -125,9 +134,19 @@ export default function PublicPaymentPage() {
             <>
               <div className="mb-6 space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm">
                 <div className="flex justify-between gap-4"><span className="text-slate-500">Customer</span><strong className="text-right">{details.customerName}</strong></div>
-                <div className="flex justify-between gap-4"><span className="text-slate-500">Account number</span><strong>{details.accountNumber}</strong></div>
+                <div className="flex justify-between gap-4"><span className="text-slate-500">{details.paymentKind === "NEW_CONNECTION" ? "Payment reference" : "Account number"}</span><strong>{details.purposeReference || details.accountNumber}</strong></div>
+                {details.paymentKind === "NEW_CONNECTION" && details.quotationTotal != null && (
+                  <div className="flex justify-between gap-4"><span className="text-slate-500">Quotation total</span><strong>{money(details.quotationTotal)}</strong></div>
+                )}
                 <div className="flex justify-between gap-4 border-t border-slate-200 pt-3"><span className="text-slate-500">Outstanding balance</span><strong className="text-lg text-rose-600">{money(details.outstandingBalance)}</strong></div>
               </div>
+
+              {details.paymentKind === "NEW_CONNECTION" && details.paybillNumber && (
+                <div className="mb-5 rounded-xl border border-sky-200 bg-sky-50 p-4 text-sm text-sky-900">
+                  <strong className="block">Prefer PayBill / C2B?</strong>
+                  <span className="mt-1 block">Use PayBill <strong>{details.paybillNumber}</strong> and enter <strong>{details.purposeReference || details.accountNumber}</strong> as the account number. The payment will be matched to this quotation automatically.</span>
+                </div>
+              )}
 
               <form onSubmit={pay} className="space-y-4">
                 <label className="block">

@@ -1,10 +1,17 @@
 import crypto from "crypto";
 
-type PaymentLinkPayload = {
+type PaymentLinkPayload = ({
   accountId: string;
   noticeId?: string;
-  expiresAt: string;
-};
+  connectionApplicationId?: never;
+  purposeReference?: never;
+} | {
+  accountId?: never;
+  noticeId?: never;
+  connectionApplicationId: string;
+  purposeReference: string;
+  recipientPhone: string;
+}) & { expiresAt: string };
 
 function key() {
   const secret = process.env.PAYMENT_LINK_SECRET || process.env.JWT_SECRET;
@@ -35,8 +42,15 @@ export function readPaymentLinkToken(token: string): PaymentLinkPayload {
     const payload = JSON.parse(
       Buffer.concat([decipher.update(encrypted), decipher.final()]).toString("utf8"),
     ) as PaymentLinkPayload;
+    const accountLink = typeof payload.accountId === "string" && /^\d+$/.test(payload.accountId);
+    const connectionLink = typeof payload.connectionApplicationId === "string" &&
+      /^\d+$/.test(payload.connectionApplicationId) &&
+      typeof payload.purposeReference === "string" &&
+      /^[A-Za-z0-9][A-Za-z0-9_-]{1,99}$/.test(payload.purposeReference) &&
+      typeof payload.recipientPhone === "string" &&
+      /^\+254\d{9}$/.test(payload.recipientPhone);
     if (
-      !/^\d+$/.test(payload.accountId) ||
+      accountLink === connectionLink ||
       (payload.noticeId !== undefined && !/^\d+$/.test(payload.noticeId))
     )
       throw new Error("Invalid token payload");

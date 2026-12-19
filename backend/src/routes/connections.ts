@@ -9,7 +9,7 @@ import {
   postOfflineNewConnectionPayment,
 } from "../lib/newConnectionPayment";
 import { paymentPersistenceError, roundMoney } from "../lib/paymentAllocation";
-import { queueQuoteRevisionSms } from "../lib/connectionQuoteNotification";
+import { queueConnectionPaymentSms, queueQuoteRevisionSms } from "../lib/connectionQuoteNotification";
 
 export const connectionsRouter = Router();
 connectionsRouter.use(requireAuth);
@@ -652,7 +652,7 @@ connectionsRouter.patch("/:id/action", canProcess, async (req, res, next) => {
   const applicationId = parsedId.data;
   const current = await prisma.$queryRaw<any[]>`
     SELECT status, connection_fee, quotation_total, amount_paid,
-      application_number, account_id
+      application_number, account_id, customer_id, applicant_name, phone_number
     FROM aquaflow.new_connection_applications WHERE connection_application_id = ${applicationId}`;
   if (!current[0]) return res.status(404).json({ error: "Connection application not found" });
   const data = parsed.data;
@@ -873,7 +873,110 @@ connectionsRouter.patch("/:id/action", canProcess, async (req, res, next) => {
     await prisma.$executeRaw`UPDATE aquaflow.new_connection_applications SET status=${next}, decision_notes=${data.notes}, updated_at=NOW() WHERE connection_application_id=${applicationId}`;
   }
   await recordActivity(applicationId, data.action, note, currentUserId(req));
+  if (data.action === "ISSUE_QUOTATION") {
+    const connectionFee = data.connectionFee ?? Number(current[0].connection_fee);
+    await queueConnectionPaymentSms({
+      applicationId,
+      applicationNumber: String(current[0].application_number),
+      applicantName: String(current[0].applicant_name),
+      customerId: current[0].customer_id ? BigInt(current[0].customer_id) : null,
+      recipient: String(current[0].phone_number),
+      quotationTotal: roundMoney(connectionFee + data.materialsCost + data.labourCost),
+      amountPaid: 0,
+      requestedBy: currentUserId(req),
+    });
+  }
   res.json({ ok: true });
+});
+
+connectionsRouter.post("/:id/payment-link", canProcess, async (req, res, next) => {
+  const applicationId = positiveId.safeParse(req.params.id);
+  if (!applicationId.success) return res.status(400).json({ error: "Invalid connection application" });
+  try {
+    const application = await prisma.newConnectionApplication.findUnique({
+      where: { connectionApplicationId: applicationId.data },
+      select: {
+        connectionApplicationId: true,
+        applicationNumber: true,
+        applicantName: true,
+        customerId: true,
+        phoneNumber: true,
+        quotationTotal: true,
+        amountPaid: true,
+        status: true,
+      },
+    });
+    if (!application) return res.status(404).json({ error: "Connection application not found" });
+    if (!["QUOTED", "PARTIALLY_PAID"].includes(application.status))
+      return res.status(409).json({ error: "Payment links are available only for quotations awaiting payment" });
+    const outstanding = roundMoney(Number(application.quotationTotal) - Number(application.amountPaid));
+    if (outstanding <= 0)
+      return res.status(409).json({ error: "This quotation has already been fully paid" });
+    const queued = await queueConnectionPaymentSms({
+      applicationId: application.connectionApplicationId,
+      applicationNumber: application.applicationNumber,
+      applicantName: application.applicantName,
+      customerId: application.customerId,
+      recipient: application.phoneNumber,
+      quotationTotal: Number(application.quotationTotal),
+      amountPaid: Number(application.amountPaid),
+      requestedBy: currentUserId(req),
+    });
+    if (!queued)
+      return res.status(503).json({ error: "The payment SMS could not be queued. Check the SMS provider and try again" });
+    res.status(201).json({
+      ok: true,
+      recipient: application.phoneNumber,
+      reference: application.applicationNumber,
+      expiresAt: queued.expiresAt,
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+connectionsRouter.patch("/:id/contact", canProcess, async (req, res, next) => {
+  const applicationId = positiveId.safeParse(req.params.id);
+  const parsed = z.object({
+    phoneNumber: z.preprocess(
+      normalizeKenyanPhone,
+      z.string().regex(/^\+254\d{9}$/, "Phone number must use +254 followed by 9 digits"),
+    ),
+  }).safeParse(req.body);
+  if (!applicationId.success) return res.status(400).json({ error: "Invalid connection application" });
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message ?? "Invalid phone number" });
+  try {
+    const updated = await prisma.$transaction(async (tx) => {
+      const application = await tx.newConnectionApplication.findUnique({
+        where: { connectionApplicationId: applicationId.data },
+        select: { phoneNumber: true, status: true },
+      });
+      if (!application)
+        throw Object.assign(new Error("Connection application not found"), { status: 404 });
+      if (["CUSTOMER_CREATED", "INSTALLATION_ORDERED", "INSTALLATION_COMPLETED", "ACTIVE"].includes(application.status))
+        throw Object.assign(new Error("Update the customer profile phone number after the customer account has been created"), { status: 409 });
+      if (application.phoneNumber === parsed.data.phoneNumber)
+        return application;
+      const row = await tx.newConnectionApplication.update({
+        where: { connectionApplicationId: applicationId.data },
+        data: { phoneNumber: parsed.data.phoneNumber },
+        select: { phoneNumber: true, status: true },
+      });
+      await tx.newConnectionActivity.create({
+        data: {
+          connectionApplicationId: applicationId.data,
+          activityType: "CONTACT_PHONE_UPDATED",
+          notes: `Contact phone changed from ${application.phoneNumber} to ${parsed.data.phoneNumber}. Previously issued payment links were invalidated.`,
+          performedBy: currentUserId(req),
+        },
+      });
+      return row;
+    });
+    res.json(updated);
+  } catch (error: any) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    next(error);
+  }
 });
 
 connectionsRouter.post("/:id/link-customer", canProcess, async (req, res) => {

@@ -12,6 +12,7 @@ import {
 } from "../lib/mpesa";
 import { initiateMpesaStk } from "../lib/mpesaStk";
 import { readPaymentLinkToken } from "../lib/paymentLink";
+import { applyExistingC2bNewConnectionPayment } from "../lib/newConnectionPayment";
 import {
   billStateAfterReversal,
   paymentPersistenceError,
@@ -122,6 +123,21 @@ async function findC2bReconnectionRequest(
   return rows[0] ?? null;
 }
 
+async function findC2bNewConnectionApplication(
+  database: Prisma.TransactionClient | typeof prisma,
+  reference: string,
+) {
+  const rows = await database.$queryRaw<any[]>(Prisma.sql`
+    SELECT connection_application_id AS "connectionApplicationId",
+      application_number AS "applicationNumber", quotation_total AS "quotationTotal",
+      amount_paid AS "amountPaid", status
+    FROM aquaflow.new_connection_applications
+    WHERE UPPER(application_number)=UPPER(${reference.trim()})
+      AND status IN ('QUOTED','PARTIALLY_PAID')
+    ORDER BY created_at DESC LIMIT 1`);
+  return rows[0] ?? null;
+}
+
 // PayBill validation is deliberately read-only. Confirmation is the source of
 // truth and remains capable of preserving an unmatched payment in suspense.
 paymentsRouter.post(["/c2b/validation", "/mpesa/c2b/validation"], async (req, res, next) => {
@@ -142,6 +158,13 @@ paymentsRouter.post(["/c2b/validation", "/mpesa/c2b/validation"], async (req, re
       if (Number(parsed.data.TransAmount) !== Number(reconnection.reconnectionFee)) {
         return res.json({ ResultCode: "C2B00013", ResultDesc: `Pay the exact reconnection fee of KSh ${Number(reconnection.reconnectionFee).toFixed(2)}` });
       }
+      return res.json({ ResultCode: 0, ResultDesc: "Accepted" });
+    }
+    const connection = await findC2bNewConnectionApplication(prisma, parsed.data.BillRefNumber);
+    if (connection) {
+      const outstanding = Number(connection.quotationTotal) - Number(connection.amountPaid);
+      if (Number(parsed.data.TransAmount) > outstanding + 0.009)
+        return res.json({ ResultCode: "C2B00013", ResultDesc: `Amount exceeds the connection balance of KSh ${outstanding.toFixed(2)}` });
       return res.json({ ResultCode: 0, ResultDesc: "Accepted" });
     }
     const account = await findC2bAccount(prisma, parsed.data.BillRefNumber);
@@ -188,9 +211,16 @@ paymentsRouter.post(["/c2b/confirmation", "/mpesa/c2b/confirmation"], async (req
       const reconnectionAmountMatches = reconnection &&
         Number(body.TransAmount) === Number(reconnection.reconnectionFee) &&
         reconnection.feePaymentStatus !== "PAID";
+      const connection = reconnectionAmountMatches
+        ? null
+        : await findC2bNewConnectionApplication(tx, customerReference);
+      const connectionOutstanding = connection
+        ? Number(connection.quotationTotal) - Number(connection.amountPaid)
+        : 0;
+      const connectionAmountMatches = Boolean(connection && Number(body.TransAmount) <= connectionOutstanding + 0.009);
       const account = reconnectionAmountMatches
         ? await tx.customerAccount.findUnique({ where: { accountId: BigInt(reconnection.accountId) } })
-        : await findC2bAccount(tx, customerReference);
+        : connectionAmountMatches ? null : await findC2bAccount(tx, customerReference);
       const payment = await tx.payment.create({
         data: {
           transactionReference,
@@ -202,8 +232,14 @@ paymentsRouter.post(["/c2b/confirmation", "/mpesa/c2b/confirmation"], async (req
           paymentDate,
           valueDate: new Date(Date.UTC(paymentDate.getUTCFullYear(), paymentDate.getUTCMonth(), paymentDate.getUTCDate())),
           customerReference,
-          paymentType: reconnectionAmountMatches ? "RECONNECTION_FEE" : "BILL_PAYMENT",
-          remarks: reconnectionAmountMatches ? `M-Pesa PayBill reconnection fee for ${reconnection.requestNumber}` : "M-Pesa PayBill C2B payment",
+          paymentType: reconnectionAmountMatches
+            ? "RECONNECTION_FEE"
+            : connectionAmountMatches ? "NEW_CONNECTION_FEE" : "BILL_PAYMENT",
+          remarks: reconnectionAmountMatches
+            ? `M-Pesa PayBill reconnection fee for ${reconnection.requestNumber}`
+            : connectionAmountMatches
+              ? `M-Pesa PayBill new connection payment for ${connection.applicationNumber}`
+              : "M-Pesa PayBill C2B payment",
           matchingStatus: reconnectionAmountMatches ? "MATCHED" : "UNMATCHED",
           paymentStatus: reconnectionAmountMatches ? "POSTED" : "RECEIVED",
           unallocatedAmount: reconnectionAmountMatches ? 0 : body.TransAmount,
@@ -212,7 +248,19 @@ paymentsRouter.post(["/c2b/confirmation", "/mpesa/c2b/confirmation"], async (req
         },
       });
 
-      if (account && reconnectionAmountMatches) {
+      if (connectionAmountMatches) {
+        await applyExistingC2bNewConnectionPayment(tx, {
+          applicationId: BigInt(connection.connectionApplicationId),
+          applicationNumber: String(connection.applicationNumber),
+          quotationTotal: connection.quotationTotal,
+          amountPaid: connection.amountPaid,
+          paymentId: payment.paymentId,
+          transactionReference,
+          amount: Number(body.TransAmount),
+          actor: null,
+          now: paymentDate,
+        });
+      } else if (account && reconnectionAmountMatches) {
         const receipt = await tx.receipt.create({
           data: {
             receiptNumber: `RCT-${new Date().getFullYear()}-${String(payment.paymentId).padStart(6, "0")}`,
@@ -554,9 +602,35 @@ function isPubliclyPayableAccount<T extends { accountStatus: string }>(account: 
 paymentsRouter.get("/public-link/:token", async (req, res, next) => {
   try {
     const payload = readPaymentLinkToken(req.params.token);
+    if (payload.connectionApplicationId) {
+      const application = await prisma.newConnectionApplication.findUnique({
+        where: { connectionApplicationId: BigInt(payload.connectionApplicationId) },
+      });
+      if (!application || application.applicationNumber.toUpperCase() !== payload.purposeReference.toUpperCase())
+        return res.status(404).json({ error: "Connection quotation not found" });
+      if (application.phoneNumber !== payload.recipientPhone)
+        return res.status(410).json({ error: "This payment link was replaced after the contact phone changed" });
+      const outstanding = Math.max(0, Number(application.quotationTotal) - Number(application.amountPaid));
+      if (application.status === "PAID" || outstanding <= 0)
+        return res.status(410).json({ error: "This connection quotation has been fully paid" });
+      if (!["QUOTED", "PARTIALLY_PAID"].includes(application.status))
+        return res.status(404).json({ error: "Connection quotation is not available for payment" });
+      return res.json({
+        paymentKind: "NEW_CONNECTION",
+        accountNumber: application.applicationNumber,
+        purposeReference: application.applicationNumber,
+        customerName: application.applicantName,
+        phoneNumber: application.phoneNumber,
+        outstandingBalance: outstanding,
+        quotationTotal: Number(application.quotationTotal),
+        amountPaid: Number(application.amountPaid),
+        paybillNumber: (process.env.MPESA_C2B_SHORTCODE ?? process.env.MPESA_SHORTCODE ?? process.env.MPESA_SHORT_CODE ?? "823496").trim(),
+        expiresAt: payload.expiresAt,
+      });
+    }
     const [account, notice] = await Promise.all([
       prisma.customerAccount.findUnique({
-        where: { accountId: BigInt(payload.accountId) },
+        where: { accountId: BigInt(payload.accountId!) },
         include: { customer: true },
       }),
       payload.noticeId
@@ -601,8 +675,39 @@ paymentsRouter.post("/public-link/:token/stk", async (req, res, next) => {
   if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
   try {
     const payload = readPaymentLinkToken(req.params.token);
+    if (payload.connectionApplicationId) {
+      const application = await prisma.newConnectionApplication.findUnique({
+        where: { connectionApplicationId: BigInt(payload.connectionApplicationId) },
+      });
+      if (!application || application.applicationNumber.toUpperCase() !== payload.purposeReference.toUpperCase())
+        return res.status(404).json({ error: "Connection quotation not found" });
+      if (application.phoneNumber !== payload.recipientPhone)
+        return res.status(410).json({ error: "This payment link was replaced after the contact phone changed" });
+      const outstanding = Math.max(0, Number(application.quotationTotal) - Number(application.amountPaid));
+      if (application.status === "PAID" || outstanding <= 0)
+        return res.status(410).json({ error: "This connection quotation has been fully paid" });
+      if (!["QUOTED", "PARTIALLY_PAID"].includes(application.status))
+        return res.status(409).json({ error: "This connection quotation is not awaiting payment" });
+      if (parsed.data.amount > outstanding + 0.009)
+        return res.status(400).json({ error: `Amount cannot exceed the connection balance of KSh ${outstanding.toLocaleString()}` });
+      const row = await initiateMpesaStk({
+        account: application.accountId ? await prisma.customerAccount.findUnique({ where: { accountId: application.accountId } }) : null,
+        phoneNumber: parsed.data.phoneNumber,
+        amount: parsed.data.amount,
+        initiatedBy: null,
+        accountReference: application.applicationNumber,
+        description: "Samdamte new connection payment",
+        purposeType: "NEW_CONNECTION_FEE",
+        purposeReference: application.applicationNumber,
+      });
+      return res.status(201).json({
+        stkRequestId: row.stkRequestId.toString(),
+        status: row.status,
+        customerMessage: row.customerMessage,
+      });
+    }
     const account = await prisma.customerAccount.findUnique({
-      where: { accountId: BigInt(payload.accountId) },
+      where: { accountId: BigInt(payload.accountId!) },
     });
     if (!isPubliclyPayableAccount(account))
       return res.status(404).json({ error: "Payable customer account not found" });
@@ -645,9 +750,13 @@ paymentsRouter.get("/public-link/:token/stk/:id", async (req, res, next) => {
     const payload = readPaymentLinkToken(req.params.token);
     if (!/^\d+$/.test(req.params.id)) return res.status(400).json({ error: "Invalid payment request" });
     const row = await prisma.mpesaStkRequest.findFirst({
-      where: {
+      where: payload.connectionApplicationId ? {
         stkRequestId: BigInt(req.params.id),
-        accountId: BigInt(payload.accountId),
+        purposeType: "NEW_CONNECTION_FEE",
+        purposeReference: payload.purposeReference,
+      } : {
+        stkRequestId: BigInt(req.params.id),
+        accountId: BigInt(payload.accountId!),
       },
       include: { payment: { include: { receipt: true } } },
     });

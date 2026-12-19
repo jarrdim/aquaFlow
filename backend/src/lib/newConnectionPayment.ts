@@ -103,7 +103,7 @@ export async function applyExistingC2bNewConnectionPayment(
     paymentId: bigint;
     transactionReference: string;
     amount: number;
-    actor: bigint;
+    actor: bigint | null;
     now?: Date;
   },
 ) {

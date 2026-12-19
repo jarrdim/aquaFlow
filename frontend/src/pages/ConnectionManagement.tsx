@@ -1212,6 +1212,10 @@ export function ConnectionProfile() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [sendingStk, setSendingStk] = useState(false);
+  const [sendingPaymentLink, setSendingPaymentLink] = useState(false);
+  const [phoneEditorOpen, setPhoneEditorOpen] = useState(false);
+  const [phoneDraft, setPhoneDraft] = useState("");
+  const [savingPhone, setSavingPhone] = useState(false);
   const [stkRequest, setStkRequest] = useState<ConnectionStkRequest | null>(null);
   const [stkStatusError, setStkStatusError] = useState("");
   const [c2bReference, setC2bReference] = useState("");
@@ -1398,6 +1402,61 @@ export function ConnectionProfile() {
     }
   }
 
+  async function sendPaymentLink() {
+    if (!application) return;
+    setSendingPaymentLink(true);
+    try {
+      const result = await api.sendConnectionPaymentLink(id) as { recipient?: string; expiresAt?: string };
+      showToast(
+        `Payment SMS queued${result.recipient ? ` to ${result.recipient}` : ""}. The link is valid for 90 days or until full payment.`,
+        "success",
+      );
+      await load();
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Unable to send the payment SMS.", "error");
+    } finally {
+      setSendingPaymentLink(false);
+    }
+  }
+
+  function openPhoneEditor() {
+    if (!application) return;
+    setPhoneDraft(application.phoneNumber);
+    setPhoneEditorOpen(true);
+  }
+
+  async function savePhone(sendSms: boolean) {
+    if (!application || savingPhone) return;
+    const phoneNumber = normalizeKenyanPhone(phoneDraft);
+    if (!isKenyanPhone(phoneNumber)) {
+      showToast("Enter a valid Kenyan phone number, for example 0712345678.", "error");
+      return;
+    }
+    setSavingPhone(true);
+    try {
+      await api.updateConnectionContact(id, phoneNumber);
+      if (sendSms) {
+        try {
+          await api.sendConnectionPaymentLink(id);
+          showToast(`Phone updated and a fresh payment link was queued to ${phoneNumber}.`, "success");
+        } catch (error) {
+          showToast(
+            `Phone updated, but the payment SMS could not be queued: ${error instanceof Error ? error.message : "try again from the payment panel"}`,
+            "warning",
+          );
+        }
+      } else {
+        showToast("Application phone number updated. Previously issued payment links are no longer valid.", "success");
+      }
+      setPhoneEditorOpen(false);
+      await load();
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Unable to update the phone number.", "error");
+    } finally {
+      setSavingPhone(false);
+    }
+  }
+
   async function checkC2bPayments(reference = c2bReference) {
     setCheckingC2b(true);
     try {
@@ -1465,6 +1524,7 @@ export function ConnectionProfile() {
   const mapUrl = primaryGps
     ? `https://www.openstreetmap.org/export/embed.html?bbox=${primaryGps.longitude - 0.008}%2C${primaryGps.latitude - 0.006}%2C${primaryGps.longitude + 0.008}%2C${primaryGps.latitude + 0.006}&layer=mapnik&marker=${primaryGps.latitude}%2C${primaryGps.longitude}`
     : "";
+  const contactEditable = !["CUSTOMER_CREATED", "INSTALLATION_ORDERED", "INSTALLATION_COMPLETED", "ACTIVE"].includes(status);
   return (
     <main className="mx-auto w-full max-w-[1500px] space-y-4 p-4 lg:px-6 lg:py-5">
       <div className="flex flex-wrap items-end justify-between gap-4">
@@ -1478,6 +1538,11 @@ export function ConnectionProfile() {
         </div>
         <div className="flex items-center gap-3">
           <StatusBadge status={status} />
+          {contactEditable && (
+            <button className={secondary} disabled={savingPhone} onClick={openPhoneEditor}>
+              Edit phone
+            </button>
+          )}
           <button
             className={secondary}
             disabled={loading}
@@ -1775,7 +1840,7 @@ export function ConnectionProfile() {
                             }
                           : {}),
                       },
-                      "Quotation issued.",
+                      "Quotation issued. Payment SMS queued automatically.",
                     )
                   }
                 >
@@ -1863,6 +1928,28 @@ export function ConnectionProfile() {
                     )}
                   </div>
                 )}
+                <div className="rounded-xl border border-sky-200 bg-sky-50/60 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-bold text-sky-950">Customer payment SMS</p>
+                      <p className="mt-1 text-xs leading-5 text-sky-800">
+                        Sends the secure payment link and PayBill instructions. The required reference is <strong>{application.applicationNumber}</strong>; the link expires after 90 days or immediately after full payment.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" className={secondary} disabled={sendingPaymentLink || savingPhone} onClick={openPhoneEditor}>Edit phone</button>
+                      <button
+                        type="button"
+                        className="inline-flex items-center justify-center gap-2 rounded-lg border border-sky-300 bg-white px-4 py-2.5 text-sm font-bold text-sky-800 hover:bg-sky-100 disabled:opacity-50"
+                        disabled={sendingPaymentLink || saving || balance <= 0}
+                        onClick={() => void sendPaymentLink()}
+                      >
+                        {sendingPaymentLink && <span className="h-4 w-4 animate-spin rounded-full border-2 border-sky-200 border-t-sky-700" />}
+                        {sendingPaymentLink ? "Sending SMS..." : "Send payment SMS"}
+                      </button>
+                    </div>
+                  </div>
+                </div>
                 <Field label="Payment method" required>
                   <select
                     className={input}
@@ -2206,6 +2293,46 @@ export function ConnectionProfile() {
           </Card>
         </div>
       </div>
+
+      {phoneEditorOpen && (
+        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/50 p-4" role="dialog" aria-modal="true" aria-labelledby="edit-connection-phone-title">
+          <button type="button" className="absolute inset-0 cursor-default" aria-label="Close phone editor" disabled={savingPhone} onClick={() => setPhoneEditorOpen(false)} />
+          <section className="relative w-full max-w-lg overflow-hidden rounded-2xl bg-white shadow-2xl">
+            <header className="flex items-start justify-between gap-4 border-b border-slate-200 px-5 py-4">
+              <div>
+                <h2 id="edit-connection-phone-title" className="text-lg font-bold text-slate-900">Correct customer phone</h2>
+                <p className="mt-1 text-sm text-slate-500">Payment reference: {application.applicationNumber}</p>
+              </div>
+              <button type="button" disabled={savingPhone} className="rounded-lg p-2 text-xl text-slate-500 hover:bg-slate-100 disabled:opacity-40" onClick={() => setPhoneEditorOpen(false)} aria-label="Close">×</button>
+            </header>
+            <div className="space-y-4 p-5">
+              <Field label="Customer phone number" required>
+                <input
+                  autoFocus
+                  type="tel"
+                  className={input}
+                  value={phoneDraft}
+                  disabled={savingPhone}
+                  onChange={(event) => setPhoneDraft(event.target.value)}
+                  onBlur={(event) => setPhoneDraft(normalizeKenyanPhone(event.target.value))}
+                  placeholder="+2547XXXXXXXX"
+                />
+              </Field>
+              <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-900">
+                Saving a different phone number immediately invalidates payment links sent to the previous number. Use “Save and send SMS” to issue a fresh 90-day link to the corrected number.
+              </div>
+            </div>
+            <footer className="flex flex-wrap justify-end gap-2 border-t border-slate-200 bg-slate-50 px-5 py-4">
+              <button type="button" className={secondary} disabled={savingPhone} onClick={() => setPhoneEditorOpen(false)}>Cancel</button>
+              <button type="button" className={secondary} disabled={savingPhone || !isKenyanPhone(phoneDraft)} onClick={() => void savePhone(false)}>Save only</button>
+              <button type="button" className={`${primary} inline-flex min-w-44 items-center justify-center gap-2`} disabled={savingPhone || !isKenyanPhone(phoneDraft) || balance <= 0} onClick={() => void savePhone(true)}>
+                {savingPhone && <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" />}
+                {savingPhone ? "Saving..." : "Save and send SMS"}
+              </button>
+            </footer>
+          </section>
+        </div>
+      )}
 
       {previewAttachment && (
         <div
