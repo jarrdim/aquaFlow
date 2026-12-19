@@ -315,6 +315,7 @@ export const api = {
   listActiveAccounts: () => request("/accounts?status=ACTIVE&all=true"),
   listReadingAccounts: () =>
     request("/accounts?statuses=ACTIVE%2CSUSPENDED&all=true"),
+  accountStatusReport: () => request("/accounts?all=true"),
 
   meterDashboard: (filters: Record<string, string> = {}) => {
     const query = new URLSearchParams(

@@ -26,6 +26,7 @@ import Customers from "./pages/Customers";
 import NewCustomer from "./pages/NewCustomer";
 import CustomerDetail from "./pages/CustomerDetail";
 import LinkedAccountManagement from "./pages/LinkedAccountManagement";
+import AccountStatusReport from "./pages/AccountStatusReport";
 import ConnectionDashboard, {
   ConnectionProfile,
   NewConnectionApplication,
@@ -338,6 +339,7 @@ const NAV_ITEMS = [
 const CUSTOMER_MENU = [
   ["Manage Customers", "/customers"],
   ["Linked Accounts", "/customers/linked-accounts"],
+  ["Account Status Report", "/customers/account-status-report"],
   ["Register Customer", "/customers/new"],
 ] as const;
 
@@ -609,6 +611,7 @@ const ROUTE_LABELS = new Map<string, string>([
   ...SETUP_MENU.map(([label, path]) => [path, label] as const),
   ["/customers", "Customers"],
   ["/customers/linked-accounts", "Linked Accounts"],
+  ["/customers/account-status-report", "Account Status Report"],
   ["/customers/new", "New Customer"],
 ]);
 
@@ -2064,6 +2067,16 @@ export default function App() {
           <Protected>
             <Shell>
               <LinkedAccountManagement />
+            </Shell>
+          </Protected>
+        }
+      />
+      <Route
+        path="/customers/account-status-report"
+        element={
+          <Protected>
+            <Shell>
+              <AccountStatusReport />
             </Shell>
           </Protected>
         }
