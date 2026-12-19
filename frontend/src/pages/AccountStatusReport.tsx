@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { api } from "../lib/api";
+import { api, getSessionUser } from "../lib/api";
 import { encodeId } from "../lib/hashids";
 import { exportExcel } from "../lib/meterFiles";
+import { showToast } from "../components/SweetAlertToast";
 
 type AccountRow = {
   accountId: string;
@@ -28,6 +29,7 @@ type AccountRow = {
 };
 
 const PAGE_SIZE = 50;
+const ACCOUNT_STATUSES = ["PENDING", "ACTIVE", "SUSPENDED", "DISCONNECTED", "CLOSED"] as const;
 const field = "h-11 w-full rounded-xl border border-slate-200 bg-white px-3.5 text-sm text-slate-800 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-100";
 
 function customerName(customer: AccountRow["customer"]) {
@@ -75,6 +77,10 @@ function Metric({ label, value, tone }: { label: string; value: number; tone: "s
 }
 
 export default function AccountStatusReport() {
+  const roles = getSessionUser()?.roles ?? [];
+  const canManageStatus = roles.some((role) =>
+    ["SYSTEM_ADMIN", "FINANCE_MANAGER", "CUSTOMER_CARE_OFFICER"].includes(role),
+  );
   const [accounts, setAccounts] = useState<AccountRow[]>([]);
   const [activity, setActivity] = useState<"ALL" | "ACTIVE" | "INACTIVE">("ALL");
   const [status, setStatus] = useState("");
@@ -82,6 +88,9 @@ export default function AccountStatusReport() {
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [statusTarget, setStatusTarget] = useState<AccountRow | null>(null);
+  const [nextStatus, setNextStatus] = useState("");
+  const [savingStatus, setSavingStatus] = useState(false);
 
   useEffect(() => {
     api.accountStatusReport()
@@ -132,6 +141,39 @@ export default function AccountStatusReport() {
         "Closure Date": row.closureDate ? String(row.closureDate).slice(0, 10) : "",
       })),
     );
+  }
+
+  function openStatusModal(row: AccountRow) {
+    setStatusTarget(row);
+    setNextStatus(normalizedStatus(row.accountStatus));
+    setError("");
+  }
+
+  async function saveStatus() {
+    if (!statusTarget || !nextStatus || savingStatus) return;
+    if (nextStatus === normalizedStatus(statusTarget.accountStatus)) {
+      setStatusTarget(null);
+      return;
+    }
+
+    setSavingStatus(true);
+    setError("");
+    try {
+      const updated = await api.updateAccountStatus(statusTarget.accountId, nextStatus);
+      setAccounts((current) => current.map((row) =>
+        row.accountId === statusTarget.accountId
+          ? { ...row, ...updated, accountStatus: nextStatus }
+          : row,
+      ));
+      showToast(`${statusTarget.accountNumber} changed to ${nextStatus.toLowerCase().replace(/_/g, " ")}.`, "success");
+      setStatusTarget(null);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "The account status could not be updated.";
+      setError(message);
+      showToast(message, "error");
+    } finally {
+      setSavingStatus(false);
+    }
   }
 
   return (
@@ -195,6 +237,7 @@ export default function AccountStatusReport() {
                 <th className="px-4 py-3">Exact status</th>
                 <th className="px-4 py-3">Classification</th>
                 <th className="px-4 py-3 text-right">Balance</th>
+                <th className="px-4 py-3 text-right">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -213,10 +256,26 @@ export default function AccountStatusReport() {
                     </span>
                   </td>
                   <td className="px-4 py-3 text-right text-sm font-semibold text-slate-700">KSh {Number(row.currentBalance ?? 0).toLocaleString("en-KE", { minimumFractionDigits: 2 })}</td>
+                  <td className="px-4 py-3 text-right">
+                    {canManageStatus ? (
+                      <button
+                        type="button"
+                        onClick={() => openStatusModal(row)}
+                        className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-bold text-sky-700 transition hover:bg-sky-700 hover:text-white"
+                      >
+                        Change status
+                      </button>
+                    ) : <span className="text-xs text-slate-400">View only</span>}
+                  </td>
                 </tr>
               ))}
-              {!loading && !visible.length && <tr><td colSpan={7} className="px-4 py-16 text-center text-sm text-slate-400">No accounts match these filters.</td></tr>}
-              {loading && <tr><td colSpan={7} className="px-4 py-16 text-center text-sm text-slate-500">Loading account statuses...</td></tr>}
+              {!loading && !visible.length && <tr><td colSpan={8} className="px-4 py-16 text-center text-sm text-slate-400">No accounts match these filters.</td></tr>}
+              {loading && <tr><td colSpan={8} className="px-4 py-16 text-center">
+                <div className="inline-flex items-center gap-3 text-sm font-semibold text-sky-700">
+                  <span className="h-5 w-5 animate-spin rounded-full border-2 border-sky-200 border-t-sky-700" aria-hidden="true" />
+                  Loading account statuses...
+                </div>
+              </td></tr>}
             </tbody>
           </table>
         </div>
@@ -228,6 +287,60 @@ export default function AccountStatusReport() {
           </div>
         </div>
       </div>
+
+      {statusTarget && (
+        <div className="fixed inset-0 z-[1100] flex items-center justify-center bg-slate-950/45 p-4" role="dialog" aria-modal="true" aria-labelledby="account-status-title">
+          <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+            <div className="flex items-start justify-between gap-4 border-b px-6 py-5">
+              <div>
+                <h2 id="account-status-title" className="text-lg font-extrabold text-slate-900">Change account status</h2>
+                <p className="mt-1 text-sm text-slate-500">{statusTarget.accountNumber} · {customerName(statusTarget.customer)}</p>
+              </div>
+              <button
+                type="button"
+                disabled={savingStatus}
+                onClick={() => setStatusTarget(null)}
+                className="rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40"
+                aria-label="Close status modal"
+              >
+                <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M6 6l12 12M18 6L6 18" /></svg>
+              </button>
+            </div>
+            <div className="space-y-4 px-6 py-5">
+              <div className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-4 text-sm">
+                <div><div className="text-xs font-bold uppercase text-slate-400">Current status</div><div className="mt-2"><StatusBadge status={statusTarget.accountStatus} /></div></div>
+                <div><div className="text-xs font-bold uppercase text-slate-400">Classification</div><div className="mt-2 font-bold text-slate-700">{isActive(statusTarget) ? "Active" : "Inactive / non-active"}</div></div>
+              </div>
+              <label className="block text-sm font-bold text-slate-700">
+                New operational status
+                <select
+                  className={`${field} mt-2`}
+                  value={nextStatus}
+                  disabled={savingStatus}
+                  onChange={(event) => setNextStatus(event.target.value)}
+                >
+                  {ACCOUNT_STATUSES.map((value) => <option key={value} value={value}>{value.replace(/_/g, " ")}</option>)}
+                </select>
+              </label>
+              <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-800">
+                The report groups every status except Active as inactive/non-active. Select the exact operational state that explains why the account is not active.
+              </p>
+            </div>
+            <div className="flex justify-end gap-3 border-t bg-slate-50 px-6 py-4">
+              <button type="button" disabled={savingStatus} onClick={() => setStatusTarget(null)} className="h-10 rounded-lg border border-slate-300 bg-white px-4 text-sm font-bold text-slate-700 disabled:opacity-50">Cancel</button>
+              <button
+                type="button"
+                disabled={savingStatus || !nextStatus || nextStatus === normalizedStatus(statusTarget.accountStatus)}
+                onClick={() => void saveStatus()}
+                className="inline-flex h-10 min-w-32 items-center justify-center gap-2 rounded-lg bg-sky-700 px-5 text-sm font-bold text-white hover:bg-sky-800 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {savingStatus && <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" aria-hidden="true" />}
+                {savingStatus ? "Saving..." : "Save status"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
