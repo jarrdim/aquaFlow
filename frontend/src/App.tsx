@@ -892,11 +892,12 @@ function Shell({ children }: { children: React.ReactNode }) {
     let active = true;
     async function refreshSidebarCounts() {
       try {
-        const [reversals, accountAdjustments, unmatchedPayments, pendingReadings] = await Promise.all([
+        const [reversals, accountAdjustments, unmatchedPayments, pendingReadings, serviceRequests] = await Promise.all([
           api.listPaymentReversals("PENDING"),
           api.listAccountAdjustments("PENDING"),
           api.unmatchedPaymentCount(),
           api.pendingReadingCount(),
+          api.serviceRequestDashboard().catch(() => null),
         ]);
         if (active) {
           setSidebarCounts((current) => ({
@@ -909,6 +910,10 @@ function Shell({ children }: { children: React.ReactNode }) {
               : 0,
             "/payments/unmatched": Number(unmatchedPayments?.count ?? 0),
             "/readings/approvals": Number(pendingReadings?.count ?? 0),
+            ...(serviceRequests ? {
+              "/service-requests": Number(serviceRequests.newLast24Hours ?? 0),
+              "/service-requests/complaints": Number(serviceRequests.openComplaints ?? 0),
+            } : {}),
           }));
         }
       } catch {
@@ -1252,6 +1257,14 @@ function Shell({ children }: { children: React.ReactNode }) {
                   >
                     <span className={`nav-icon ${iconClass}`}><NavIcon /></span>
                     <span className={sidebarCollapsed ? "sr-only" : ""}>{label}</span>
+                    {!sidebarCollapsed && label === "Service Requests" && (sidebarCounts["/service-requests"] ?? 0) > 0 && (
+                      <span
+                        className="ml-auto min-w-5 shrink-0 rounded-full bg-cyan-300 px-1.5 py-0.5 text-center text-[10px] font-extrabold leading-none text-navy-900"
+                        title="Service requests created in the last 24 hours"
+                      >
+                        {sidebarCounts["/service-requests"] > 99 ? "99+" : sidebarCounts["/service-requests"]}
+                      </span>
+                    )}
                   </button>
                 ) : (
                   <Link to={path} className={cls} aria-label={sidebarCollapsed ? label : undefined}>
@@ -1270,13 +1283,23 @@ function Shell({ children }: { children: React.ReactNode }) {
                         <Link
                           key={itemPath}
                           to={itemPath}
-                          className={`block rounded px-2 py-1.5 text-xs font-medium transition-colors ${
+                          title={itemPath === "/service-requests" ? "Requests created in the last 24 hours" : itemPath === "/service-requests/complaints" ? "Open complaints" : undefined}
+                          className={`flex items-center justify-between gap-2 rounded px-2 py-1.5 text-xs font-medium transition-colors ${
                             itemActive
                               ? "bg-white/10 text-white"
                               : "text-blue-100/50 hover:bg-white/5 hover:text-white"
                           }`}
                         >
-                          {itemLabel}
+                          <span className="min-w-0 truncate">{itemLabel}</span>
+                          {(sidebarCounts[itemPath] ?? 0) > 0 && (
+                            <span className={`min-w-5 shrink-0 rounded-full px-1.5 py-0.5 text-center text-[10px] font-extrabold leading-none ${
+                              itemPath === "/service-requests/complaints"
+                                ? "bg-violet-300 text-violet-950"
+                                : "bg-cyan-300 text-cyan-950"
+                            }`}>
+                              {sidebarCounts[itemPath] > 99 ? "99+" : sidebarCounts[itemPath]}
+                            </span>
+                          )}
                         </Link>
                       );
                     })}

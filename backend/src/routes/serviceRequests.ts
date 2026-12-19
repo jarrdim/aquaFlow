@@ -38,15 +38,19 @@ const requestInclude = {
 } satisfies Prisma.ServiceRequestInclude;
 
 serviceRequestsRouter.get("/dashboard", canView, async (_req, res) => {
-  const [total, open, overdue, complaints, unassignedComplaints, resolved] = await Promise.all([
+  const last24Hours = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  const openStatuses = ["OPEN", "ASSIGNED", "IN_PROGRESS", "PENDING_CUSTOMER"];
+  const [total, open, overdue, complaints, openComplaints, unassignedComplaints, resolved, newLast24Hours] = await Promise.all([
     prisma.serviceRequest.count(),
-    prisma.serviceRequest.count({ where: { status: { in: ["OPEN", "ASSIGNED", "IN_PROGRESS", "PENDING_CUSTOMER"] } } }),
-    prisma.serviceRequest.count({ where: { dueAt: { lt: new Date() }, status: { in: ["OPEN", "ASSIGNED", "IN_PROGRESS", "PENDING_CUSTOMER"] } } }),
+    prisma.serviceRequest.count({ where: { status: { in: openStatuses } } }),
+    prisma.serviceRequest.count({ where: { dueAt: { lt: new Date() }, status: { in: openStatuses } } }),
     prisma.serviceRequest.count({ where: { requestType: "COMPLAINT" } }),
+    prisma.serviceRequest.count({ where: { requestType: "COMPLAINT", status: { in: openStatuses } } }),
     prisma.serviceRequest.count({ where: { requestType: "COMPLAINT", assignedTo: null, status: { notIn: ["RESOLVED", "CLOSED", "CANCELLED"] } } }),
     prisma.serviceRequest.count({ where: { status: { in: ["RESOLVED", "CLOSED"] } } }),
+    prisma.serviceRequest.count({ where: { createdAt: { gte: last24Hours } } }),
   ]);
-  res.json({ total, open, overdue, complaints, unassignedComplaints, resolved });
+  res.json({ total, open, overdue, complaints, openComplaints, unassignedComplaints, resolved, newLast24Hours });
 });
 
 serviceRequestsRouter.get("/targets", canCreate, async (req, res) => {
