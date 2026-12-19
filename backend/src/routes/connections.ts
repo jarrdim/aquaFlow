@@ -292,11 +292,11 @@ connectionsRouter.delete("/:id", canProcess, async (req, res, next) => {
   }
 });
 
-connectionsRouter.get("/:id", canView, async (req, res) => {
+connectionsRouter.get("/:id", canView, async (req, res, next) => {
   const parsed = positiveId.safeParse(req.params.id);
   if (!parsed.success) return res.status(400).json({ error: "Invalid connection application" });
-  const [applications, activities] = await Promise.all([
-    prisma.$queryRaw<any[]>`
+  try {
+    const applications = await prisma.$queryRaw<any[]>`
       SELECT a.*, a.connection_application_id AS "connectionApplicationId",
         a.application_number AS "applicationNumber", a.customer_id AS "customerId",
         a.applicant_type AS "applicantType", a.applicant_name AS "applicantName",
@@ -317,8 +317,11 @@ connectionsRouter.get("/:id", canView, async (req, res) => {
         z.zone_name AS "zoneName"
       FROM aquaflow.new_connection_applications a
       LEFT JOIN aquaflow.zones z ON z.zone_id = a.zone_id
-      WHERE a.connection_application_id = ${parsed.data}`,
-    prisma.$queryRaw<any[]>`
+      WHERE a.connection_application_id = ${parsed.data}`;
+    if (!applications[0]) return res.status(404).json({ error: "Connection application not found" });
+
+    const [activityResult, stkResult] = await Promise.allSettled([
+      prisma.$queryRaw<any[]>`
       SELECT ac.connection_activity_id AS "connectionActivityId",
         ac.activity_type AS "activityType", ac.notes, ac.performed_at AS "performedAt",
         CONCAT_WS(' ', u.first_name, u.last_name) AS "performedByName"
@@ -326,25 +329,35 @@ connectionsRouter.get("/:id", canView, async (req, res) => {
       LEFT JOIN aquaflow.users u ON u.user_id = ac.performed_by
       WHERE ac.connection_application_id = ${parsed.data}
       ORDER BY ac.performed_at DESC`,
-  ]);
-  if (!applications[0]) return res.status(404).json({ error: "Connection application not found" });
-  const latestStkRequest = await prisma.mpesaStkRequest.findFirst({
-    where: {
-      purposeType: "NEW_CONNECTION_FEE",
-      purposeReference: applications[0].applicationNumber,
-    },
-    select: {
-      stkRequestId: true,
-      status: true,
-      customerMessage: true,
-      resultDescription: true,
-      mpesaReceiptNumber: true,
-      createdAt: true,
-      completedAt: true,
-    },
-    orderBy: { createdAt: "desc" },
-  });
-  res.json({ ...applications[0], activities, latestStkRequest });
+      prisma.mpesaStkRequest.findFirst({
+        where: {
+          purposeType: "NEW_CONNECTION_FEE",
+          purposeReference: applications[0].applicationNumber,
+        },
+        select: {
+          stkRequestId: true,
+          status: true,
+          customerMessage: true,
+          resultDescription: true,
+          mpesaReceiptNumber: true,
+          createdAt: true,
+          completedAt: true,
+        },
+        orderBy: { createdAt: "desc" },
+      }),
+    ]);
+    if (activityResult.status === "rejected")
+      console.error("Could not load new-connection activity history", activityResult.reason);
+    if (stkResult.status === "rejected")
+      console.error("Could not load latest new-connection M-Pesa request", stkResult.reason);
+    res.json({
+      ...applications[0],
+      activities: activityResult.status === "fulfilled" ? activityResult.value : [],
+      latestStkRequest: stkResult.status === "fulfilled" ? stkResult.value : null,
+    });
+  } catch (error) {
+    next(error);
+  }
 });
 
 connectionsRouter.get("/:id/customer-candidates", canProcess, async (req, res) => {

@@ -86,7 +86,7 @@ export async function queueConnectionPaymentSms(input: ConnectionPaymentSmsInput
   try {
     const { expiresAt, paymentUrl, paybill, outstanding } = connectionPaymentDetails(input);
     if (outstanding <= 0) return null;
-    const message = `Dear ${input.applicantName}, your Samdamte connection quotation is KSh ${input.quotationTotal.toFixed(2)}. Balance: KSh ${outstanding.toFixed(2)}. Reference: ${input.applicationNumber}. Pay via PayBill ${paybill} using ${input.applicationNumber} as the account number, or pay securely here: ${paymentUrl}. The link expires on ${expiresAt.toLocaleDateString("en-GB", { timeZone: "Africa/Nairobi" })} or once fully paid.`;
+    const message = `Dear ${input.applicantName}, your Samdamte connection quotation is KSh ${input.quotationTotal.toFixed(2)}. Balance: KSh ${outstanding.toFixed(2)}. Reference: ${input.applicationNumber}. Pay via PayBill ${paybill} using ${input.applicationNumber} as the account number, or pay and follow your connection progress here: ${paymentUrl}. Payment closes once fully paid; progress tracking is available until ${expiresAt.toLocaleDateString("en-GB", { timeZone: "Africa/Nairobi" })}.`;
     const notification = await deliverConnectionSms(
       input,
       message,
@@ -120,7 +120,7 @@ export async function queueQuoteRevisionSms(input: QuoteRevisionSmsInput) {
       quotationTotal: input.newTotal,
       amountPaid: 0,
     });
-    const message = `Your connection quotation ${input.applicationNumber} has been revised from KSh ${input.oldTotal.toFixed(2)} to KSh ${input.newTotal.toFixed(2)}. Pay via PayBill ${details.paybill} using ${input.applicationNumber} as the account number, or use ${details.paymentUrl}. This link expires in 90 days or once fully paid.`;
+    const message = `Your connection quotation ${input.applicationNumber} has been revised from KSh ${input.oldTotal.toFixed(2)} to KSh ${input.newTotal.toFixed(2)}. Pay via PayBill ${details.paybill} using ${input.applicationNumber} as the account number, or pay and follow progress at ${details.paymentUrl}. Payment closes once fully paid; progress tracking remains available for 90 days.`;
     const notification = await prisma.notification.create({
       data: {
         customerId: input.customerId,

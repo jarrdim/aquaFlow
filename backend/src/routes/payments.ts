@@ -611,16 +611,15 @@ paymentsRouter.get("/public-link/:token", async (req, res, next) => {
       if (application.phoneNumber !== payload.recipientPhone)
         return res.status(410).json({ error: "This payment link was replaced after the contact phone changed" });
       const outstanding = Math.max(0, Number(application.quotationTotal) - Number(application.amountPaid));
-      if (application.status === "PAID" || outstanding <= 0)
-        return res.status(410).json({ error: "This connection quotation has been fully paid" });
-      if (!["QUOTED", "PARTIALLY_PAID"].includes(application.status))
-        return res.status(404).json({ error: "Connection quotation is not available for payment" });
+      const paymentOpen = ["QUOTED", "PARTIALLY_PAID"].includes(application.status) && outstanding > 0;
       return res.json({
         paymentKind: "NEW_CONNECTION",
+        paymentOpen,
         accountNumber: application.applicationNumber,
         purposeReference: application.applicationNumber,
         customerName: application.applicantName,
         phoneNumber: application.phoneNumber,
+        connectionStatus: application.status,
         outstandingBalance: outstanding,
         quotationTotal: Number(application.quotationTotal),
         amountPaid: Number(application.amountPaid),

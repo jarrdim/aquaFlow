@@ -1210,6 +1210,7 @@ export function ConnectionProfile() {
   const [application, setApplication] = useState<Application | null>(null);
   const [lookups, setLookups] = useState<Lookups | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [saving, setSaving] = useState(false);
   const [sendingStk, setSendingStk] = useState(false);
   const [sendingPaymentLink, setSendingPaymentLink] = useState(false);
@@ -1239,22 +1240,27 @@ export function ConnectionProfile() {
 
   async function load() {
     setLoading(true);
+    setLoadError("");
     try {
-      const [record, options] = await Promise.all([
+      const [recordResult, optionsResult] = await Promise.allSettled([
         api.getConnection(id),
         api.connectionLookups(),
       ]);
-      const loadedApplication = record as Application;
+      if (recordResult.status === "rejected") throw recordResult.reason;
+      const loadedApplication = recordResult.value as Application;
       setApplication(loadedApplication);
       if (loadedApplication.latestStkRequest) {
         setStkRequest(loadedApplication.latestStkRequest);
       }
-      setLookups(options as Lookups);
+      if (optionsResult.status === "fulfilled") {
+        setLookups(optionsResult.value as Lookups);
+      } else {
+        showToast("Application loaded, but inspection lookups are temporarily unavailable.", "error");
+      }
     } catch (error) {
-      showToast(
-        error instanceof Error ? error.message : "Unable to load application.",
-        "error",
-      );
+      const message = error instanceof Error ? error.message : "Unable to load application.";
+      setLoadError(message);
+      showToast(message, "error");
     } finally {
       setLoading(false);
     }
@@ -1496,7 +1502,18 @@ export function ConnectionProfile() {
         <Loader label="Loading application profile…" />
       </main>
     );
-  if (!application) return null;
+  if (!application)
+    return (
+      <main className="mx-auto max-w-[1500px] p-4 lg:p-6">
+        <div className="rounded-2xl border border-red-200 bg-white p-8 text-center shadow-sm">
+          <h1 className="text-xl font-bold text-slate-900">Unable to load connection application</h1>
+          <p className="mx-auto mt-2 max-w-xl text-sm text-red-700">{loadError || "The application service is temporarily unavailable."}</p>
+          <button className={`${primary} mt-5`} disabled={loading} onClick={() => void load()}>
+            {loading ? "Retryingâ€¦" : "Retry"}
+          </button>
+        </div>
+      </main>
+    );
   const balance =
     Number(application.quotationTotal) - Number(application.amountPaid);
   const status = application.status;

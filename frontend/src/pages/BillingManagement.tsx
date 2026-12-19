@@ -4740,7 +4740,18 @@ export function CustomerStatements() {
             </div>
 
             <div className="overflow-x-auto">
-              <table className="statement-ledger w-full min-w-[980px]">
+              <table className={`statement-ledger w-full table-fixed ${canCorrectStatements ? "min-w-[1280px]" : "min-w-[1080px]"}`}>
+                <colgroup>
+                  <col className="w-[48px]" />
+                  <col className="w-[120px]" />
+                  <col className="w-[190px]" />
+                  <col className="w-[135px]" />
+                  <col className="w-[285px]" />
+                  <col className="w-[110px]" />
+                  <col className="w-[110px]" />
+                  <col className="w-[125px]" />
+                  {canCorrectStatements && <col className="statement-correction-actions w-[220px]" />}
+                </colgroup>
                 <thead>
                   <tr>
                     <th className={TH}>#</th>
@@ -4786,7 +4797,7 @@ export function CustomerStatements() {
                       <td className={`${TD} whitespace-nowrap`}>
                         {entry.period || "-"}
                       </td>
-                      <td className={`${TD} max-w-[360px]`}>
+                      <td className={`${TD} whitespace-normal break-words leading-6`}>
                         {entry.details || "-"}
                       </td>
                       <td className={`${TD} whitespace-nowrap text-right`}>
