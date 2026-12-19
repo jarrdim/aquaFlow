@@ -17,6 +17,7 @@ customersRouter.use(requireAuth);
 const customerViewAccess = requireScopedPermission(SCOPED_STAFF_ROLES, ["CUSTOMER_VIEW"]);
 const customerManageAccess = requireScopedPermission(SCOPED_STAFF_ROLES, ["CUSTOMER_MANAGE"]);
 const systemAdminAccess = requireRole("SYSTEM_ADMIN");
+const customerStatuses = ["ACTIVE", "INACTIVE", "SUSPENDED", "CLOSED"] as const;
 
 const clearMistakenCustomerSchema = z.object({
   confirmation: z.string().trim().min(1),
@@ -71,7 +72,15 @@ const createCustomerSchema = z
 
 customersRouter.get("/", customerViewAccess, async (req, res) => {
   const search = (req.query.search as string) ?? "";
-  const status = (req.query.status as string) ?? "";
+  const requestedStatus = typeof req.query.status === "string"
+    ? req.query.status.trim().toUpperCase()
+    : "";
+  const status = requestedStatus
+    ? z.enum(customerStatuses).safeParse(requestedStatus)
+    : null;
+  if (status && !status.success) {
+    return res.status(400).json({ error: "Invalid customer status" });
+  }
   const meterAssignment = (req.query.meterAssignment as string) ?? "";
   const page = Math.max(1, Number(req.query.page) || 1);
   const pageSize = Math.min(100, Number(req.query.pageSize) || 20);
@@ -91,8 +100,11 @@ customersRouter.get("/", customerViewAccess, async (req, res) => {
     ];
   }
 
-  if (status) {
-    where.status = status;
+  if (status?.success) {
+    // Some upgraded databases contain legacy mixed-case values (for example,
+    // "Inactive"). The directory renders those as Inactive, so filtering must
+    // use the same case-insensitive interpretation.
+    where.status = { equals: status.data, mode: "insensitive" as const };
   }
 
   const activeMeterAssignment = {
@@ -141,6 +153,7 @@ customersRouter.get("/", customerViewAccess, async (req, res) => {
   res.json({
     items: items.map(({ accounts, ...customer }) => ({
       ...customer,
+      status: customer.status.trim().toUpperCase(),
       accountCount: accounts.length,
       accounts: accounts.map((account) => ({
         accountId: account.accountId,
