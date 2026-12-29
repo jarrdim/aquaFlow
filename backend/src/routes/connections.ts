@@ -766,7 +766,7 @@ connectionsRouter.patch("/:id/action", canProcess, async (req, res, next) => {
         };
       }, { maxWait: 10_000, timeout: 15_000 });
 
-      await queueQuoteRevisionSms({
+      const notification = await queueQuoteRevisionSms({
         applicationId,
         applicationNumber: result.applicationNumber,
         customerId: result.customerId,
@@ -775,7 +775,7 @@ connectionsRouter.patch("/:id/action", canProcess, async (req, res, next) => {
         newTotal: result.newTotal,
         requestedBy: currentUserId(req),
       });
-      return res.json({ ok: true, quotationTotal: result.newTotal });
+      return res.json({ ok: true, quotationTotal: result.newTotal, smsQueued: Boolean(notification) });
     } catch (error: any) {
       if (error.status) return res.status(error.status).json({ error: error.message });
       return next(error);
@@ -887,15 +887,25 @@ connectionsRouter.patch("/:id/action", canProcess, async (req, res, next) => {
   }
   await recordActivity(applicationId, data.action, note, currentUserId(req));
   if (data.action === "ISSUE_QUOTATION") {
-    const connectionFee = data.connectionFee ?? Number(current[0].connection_fee);
+    const issued = await prisma.newConnectionApplication.findUniqueOrThrow({
+      where: { connectionApplicationId: applicationId },
+      select: {
+        applicationNumber: true,
+        applicantName: true,
+        customerId: true,
+        phoneNumber: true,
+        quotationTotal: true,
+        amountPaid: true,
+      },
+    });
     await queueConnectionPaymentSms({
       applicationId,
-      applicationNumber: String(current[0].application_number),
-      applicantName: String(current[0].applicant_name),
-      customerId: current[0].customer_id ? BigInt(current[0].customer_id) : null,
-      recipient: String(current[0].phone_number),
-      quotationTotal: roundMoney(connectionFee + data.materialsCost + data.labourCost),
-      amountPaid: 0,
+      applicationNumber: issued.applicationNumber,
+      applicantName: issued.applicantName,
+      customerId: issued.customerId,
+      recipient: issued.phoneNumber,
+      quotationTotal: Number(issued.quotationTotal),
+      amountPaid: Number(issued.amountPaid),
       requestedBy: currentUserId(req),
     });
   }

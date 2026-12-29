@@ -120,7 +120,7 @@ export async function queueQuoteRevisionSms(input: QuoteRevisionSmsInput) {
       quotationTotal: input.newTotal,
       amountPaid: 0,
     });
-    const message = `Your connection quotation ${input.applicationNumber} has been revised from KSh ${input.oldTotal.toFixed(2)} to KSh ${input.newTotal.toFixed(2)}. Pay via PayBill ${details.paybill} using ${input.applicationNumber} as the account number, or pay and follow progress at ${details.paymentUrl}. Payment closes once fully paid; progress tracking remains available for 90 days.`;
+    const message = `Your Samdamte connection quotation ${input.applicationNumber} has changed from KSh ${input.oldTotal.toFixed(2)} to KSh ${input.newTotal.toFixed(2)}. New balance to pay: KSh ${details.outstanding.toFixed(2)}. Pay via PayBill ${details.paybill} using ${input.applicationNumber} as the account number, or pay and follow progress at ${details.paymentUrl}. Payment closes once fully paid; progress tracking remains available for 90 days.`;
     const notification = await prisma.notification.create({
       data: {
         customerId: input.customerId,

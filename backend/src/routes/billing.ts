@@ -2662,7 +2662,7 @@ billingRouter.patch("/adjustments/decision", requireRole("BILLING_SUPERVISOR", "
           if (["POSTED", "PARTIALLY_PAID"].includes(adjustment.bill.status)) await tx.customerAccount.update({ where: { accountId: adjustment.bill.accountId }, data: { currentBalance: { increment: signed }, updatedAt: new Date() } });
         }
         await tx.billingAdjustment.update({ where: { adjustmentId: adjustment.adjustmentId }, data: { status: nextStatus, approvedBy: uid(req), approvedAt: new Date(), decisionComments: data.comments, updatedAt: new Date() } });
-        await tx.billingEvent.create({ data: { billId: adjustment.billId, adjustmentId: adjustment.adjustmentId, eventType: `ADJUSTMENT_${nextStatus}`, previousStatus: "PENDING", newStatus: nextStatus, details: data.comments, performedBy: uid(req) } });
+        await tx.billingEvent.create({ data: { billId: adjustment.billId, adjustmentId: adjustment.adjustmentId, eventType: `ADJUSTMENT_${nextStatus}`, previousStatus: "PENDING", newStatus: nextStatus, details: adjustment.requestedBy === uid(req) ? `System Administrator self-approval override: ${data.comments}` : data.comments, performedBy: uid(req) } });
       }
     });
     res.json({ updated: adjustments.length, status: nextStatus });
@@ -2689,7 +2689,7 @@ billingRouter.patch("/adjustments/:id/decision", requireRole("BILLING_SUPERVISOR
         if (["POSTED", "PARTIALLY_PAID"].includes(adjustment.bill.status)) await tx.customerAccount.update({ where: { accountId: adjustment.bill.accountId }, data: { currentBalance: { increment: signed }, updatedAt: new Date() } });
       }
       await tx.billingAdjustment.update({ where: { adjustmentId }, data: { status: nextStatus, approvedBy: uid(req), approvedAt: new Date(), decisionComments: data.comments, updatedAt: new Date() } });
-      await tx.billingEvent.create({ data: { billId: adjustment.billId, adjustmentId, eventType: `ADJUSTMENT_${nextStatus}`, previousStatus: "PENDING", newStatus: nextStatus, details: data.comments, performedBy: uid(req) } });
+      await tx.billingEvent.create({ data: { billId: adjustment.billId, adjustmentId, eventType: `ADJUSTMENT_${nextStatus}`, previousStatus: "PENDING", newStatus: nextStatus, details: adjustment.requestedBy === uid(req) ? `System Administrator self-approval override: ${data.comments}` : data.comments, performedBy: uid(req) } });
     });
     res.json({ status: nextStatus });
   } catch (error) { next(error); }

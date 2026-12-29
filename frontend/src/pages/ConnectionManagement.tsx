@@ -1371,8 +1371,12 @@ export function ConnectionProfile() {
   async function action(payload: Record<string, unknown>, success: string) {
     setSaving(true);
     try {
-      await api.updateConnection(id, payload);
-      showToast(success, "success");
+      const result = await api.updateConnection(id, payload) as { smsQueued?: boolean };
+      if (payload.action === "REVISE_QUOTATION" && result.smsQueued === false) {
+        showToast("Quotation saved, but the SMS could not be queued. Check messaging and resend the payment SMS.", "error");
+      } else {
+        showToast(success, "success");
+      }
       setForm({});
       await load();
       return true;
