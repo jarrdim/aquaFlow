@@ -1184,6 +1184,8 @@ input[type="radio"] {
     box-sizing: border-box !important;
     width: 100% !important;
     max-width: none !important;
+    min-width: 0 !important;
+    overflow: visible !important;
     margin: 0 auto !important;
     padding: 10mm !important;
     border: 0 !important;
@@ -1271,39 +1273,14 @@ input[type="radio"] {
     table-layout: fixed !important;
   }
 
-  body.printing-statement .statement-ledger th:nth-child(1),
-  body.printing-statement .statement-ledger td:nth-child(1) {
-    width: 4%;
-  }
-
-  body.printing-statement .statement-ledger th:nth-child(2),
-  body.printing-statement .statement-ledger td:nth-child(2) {
-    width: 9%;
-  }
-
-  body.printing-statement .statement-ledger th:nth-child(3),
-  body.printing-statement .statement-ledger td:nth-child(3) {
-    width: 19%;
-  }
-
-  body.printing-statement .statement-ledger th:nth-child(4),
-  body.printing-statement .statement-ledger td:nth-child(4) {
-    width: 10%;
-  }
-
-  body.printing-statement .statement-ledger th:nth-child(5),
-  body.printing-statement .statement-ledger td:nth-child(5) {
-    width: 24%;
-  }
-
-  body.printing-statement .statement-ledger th:nth-child(6),
-  body.printing-statement .statement-ledger td:nth-child(6),
-  body.printing-statement .statement-ledger th:nth-child(7),
-  body.printing-statement .statement-ledger td:nth-child(7),
-  body.printing-statement .statement-ledger th:nth-child(8),
-  body.printing-statement .statement-ledger td:nth-child(8) {
-    width: 11%;
-  }
+  body.printing-statement .statement-ledger col:nth-child(1) { width: 4% !important; }
+  body.printing-statement .statement-ledger col:nth-child(2) { width: 10% !important; }
+  body.printing-statement .statement-ledger col:nth-child(3) { width: 18% !important; }
+  body.printing-statement .statement-ledger col:nth-child(4) { width: 12% !important; }
+  body.printing-statement .statement-ledger col:nth-child(5) { width: 23% !important; }
+  body.printing-statement .statement-ledger col:nth-child(6),
+  body.printing-statement .statement-ledger col:nth-child(7),
+  body.printing-statement .statement-ledger col:nth-child(8) { width: 11% !important; }
 
   body.printing-statement .statement-ledger thead {
     display: table-header-group;

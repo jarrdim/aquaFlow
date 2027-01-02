@@ -45,6 +45,7 @@ type User = {
   twoFactorEnabled: boolean;
   lastLoginAt?: string;
   userRoles: { role: Role }[];
+  fieldOfficer?: { employeeNumber: string; phoneNumber: string; status: string } | null;
 };
 type CustomerAppUser = {
   userId: string;
@@ -268,6 +269,8 @@ export function UserAdministration() {
     status: "ACTIVE",
     twoFactorEnabled: false,
     roleIds: [] as string[],
+    employeeNumber: "",
+    fieldPhoneNumber: "",
   };
   const [form, setForm] = useState(empty);
   const load = useCallback(async () => {
@@ -320,6 +323,8 @@ export function UserAdministration() {
       status: user.status,
       twoFactorEnabled: user.twoFactorEnabled,
       roleIds: user.userRoles.map((item) => item.role.roleId),
+      employeeNumber: user.fieldOfficer?.employeeNumber || "",
+      fieldPhoneNumber: user.fieldOfficer?.phoneNumber || user.phoneNumber || "",
     });
   };
   const save = async (event: FormEvent) => {
@@ -328,10 +333,17 @@ export function UserAdministration() {
     setError("");
     setSuccess("");
     try {
+      const hasReaderRole = form.roleIds.some((roleId) => roles.find((role) => role.roleId === roleId)?.roleCode === "METER_READER");
+      const fieldProfile = hasReaderRole ? { employeeNumber: form.employeeNumber.trim(), phoneNumber: form.fieldPhoneNumber.trim() } : undefined;
+      if (hasReaderRole && (!fieldProfile?.employeeNumber || !fieldProfile.phoneNumber)) {
+        setError("Enter an employee number and field phone number for the Meter Reader.");
+        return;
+      }
       if (creating)
         await api.createAdminUser({
           ...form,
           phoneNumber: form.phoneNumber || null,
+          ...(fieldProfile ? { fieldProfile } : {}),
         });
       else if (selected) {
         await api.updateAdminUser(selected.userId, {
@@ -345,7 +357,7 @@ export function UserAdministration() {
           twoFactorEnabled: form.twoFactorEnabled,
           ...(form.password ? { password: form.password } : {}),
         });
-        await api.updateAdminUserRoles(selected.userId, form.roleIds);
+        await api.updateAdminUserRoles(selected.userId, form.roleIds, fieldProfile);
       }
       setSuccess(creating ? "User created." : "User updated.");
       setCreating(false);
@@ -799,6 +811,21 @@ export function UserAdministration() {
                   onChange={(roleIds) => setForm({ ...form, roleIds })}
                 />
               </label>
+              {form.roleIds.some((roleId) => roles.find((role) => role.roleId === roleId)?.roleCode === "METER_READER") && (
+                <div className="md:col-span-2 rounded-xl border border-sky-200 bg-sky-50 p-4">
+                  <div className="font-semibold text-slate-800">Meter reader profile</div>
+                  <p className="mb-3 text-xs text-slate-600">These details activate field app access and make this reader available for route assignments.</p>
+                  <div className="grid gap-3 md:grid-cols-2">
+                    <label className="text-sm font-medium">Employee number
+                      <input className={`${input} mt-1`} required minLength={2} maxLength={40} value={form.employeeNumber} onChange={(e) => setForm({ ...form, employeeNumber: e.target.value })} />
+                    </label>
+                    <label className="text-sm font-medium">Field phone number
+                      <input className={`${input} mt-1`} required minLength={7} maxLength={30} value={form.fieldPhoneNumber} onChange={(e) => setForm({ ...form, fieldPhoneNumber: e.target.value })} />
+                    </label>
+                  </div>
+                  {selected?.fieldOfficer && <p className="mt-2 text-xs text-slate-600">Current field profile: {selected.fieldOfficer.status.toLowerCase()}. Saving will activate it.</p>}
+                </div>
+              )}
             </div>
             <div className="mt-6 flex justify-end gap-2">
               <button

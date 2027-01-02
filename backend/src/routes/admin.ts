@@ -10,6 +10,10 @@ export const adminRouter = Router();
 adminRouter.use(requireAuth, requireRole("SYSTEM_ADMIN"));
 
 const id = z.coerce.bigint().positive();
+const fieldProfileInput = z.object({
+  employeeNumber: z.string().trim().min(2).max(40),
+  phoneNumber: z.string().trim().min(7).max(30),
+});
 const status = z.enum(["ACTIVE", "INACTIVE", "SUSPENDED", "PENDING"]);
 const roleInput = z.object({
   roleCode: z.string().trim().min(2).max(80).transform((value) => value.toUpperCase().replace(/[^A-Z0-9]+/g, "_")),
@@ -85,6 +89,7 @@ adminRouter.get("/users", async (req, res) => {
     emailAddress: true, phoneNumber: true, userType: true, status: true,
     twoFactorEnabled: true, lastLoginAt: true, createdAt: true,
     userRoles: { where: activeRoleAssignment, select: { role: true } },
+    fieldOfficer: { select: { employeeNumber: true, phoneNumber: true, status: true } },
   };
   const [assignedUsers, unassignedUsers] = await Promise.all([
     assignedTake ? prisma.user.findMany({
@@ -247,23 +252,31 @@ const userCreate = z.object({
   status: status.default("ACTIVE"),
   twoFactorEnabled: z.boolean().default(false),
   roleIds: z.array(id).min(1),
+  fieldProfile: fieldProfileInput.optional(),
 });
 
 adminRouter.post("/users", async (req, res) => {
   const parsed = userCreate.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0].message });
-  const { roleIds, password, ...data } = parsed.data;
+  const { roleIds, password, fieldProfile, ...data } = parsed.data;
   try {
     const uniqueRoleIds = [...new Set(roleIds.map(String))].map(BigInt);
-    const activeRoleCount = await prisma.role.count({
-      where: { roleId: { in: uniqueRoleIds }, status: "ACTIVE" },
+    const activeRoles = await prisma.role.findMany({
+      where: { roleId: { in: uniqueRoleIds }, status: "ACTIVE" }, select: { roleId: true, roleCode: true },
     });
-    if (activeRoleCount !== uniqueRoleIds.length) {
+    if (activeRoles.length !== uniqueRoleIds.length) {
       return res.status(400).json({ error: "Every selected role must be active" });
+    }
+    const isReader = activeRoles.some((role) => role.roleCode === "METER_READER");
+    if (isReader && (data.userType !== "STAFF" || !fieldProfile)) {
+      return res.status(400).json({ error: "Meter readers need a staff account and field profile details" });
     }
     const user = await prisma.$transaction(async (tx) => {
       const created = await tx.user.create({ data: { ...data, phoneNumber: data.phoneNumber || null, passwordHash: await bcrypt.hash(password, 10) } });
       await tx.userRole.createMany({ data: uniqueRoleIds.map((roleId) => ({ userId: created.userId, roleId, assignedBy: BigInt(req.user!.userId) })) });
+      if (isReader && fieldProfile) {
+        await tx.fieldOfficer.create({ data: { userId: created.userId, ...fieldProfile, officerType: "METER_READER" } });
+      }
       return created;
     });
     res.status(201).json(user);
@@ -272,7 +285,7 @@ adminRouter.post("/users", async (req, res) => {
   }
 });
 
-const userUpdate = userCreate.omit({ password: true, roleIds: true }).partial().extend({
+const userUpdate = userCreate.omit({ password: true, roleIds: true, fieldProfile: true }).partial().extend({
   password: z
     .string()
     .min(8, "Password must contain at least 8 characters")
@@ -392,13 +405,13 @@ adminRouter.delete("/users/:id/permanent", async (req, res) => {
 
 adminRouter.put("/users/:id/roles", async (req, res) => {
   const userId = id.safeParse(req.params.id);
-  const parsed = z.object({ roleIds: z.array(id) }).safeParse(req.body);
+  const parsed = z.object({ roleIds: z.array(id), fieldProfile: fieldProfileInput.optional() }).safeParse(req.body);
   if (!userId.success || !parsed.success) return res.status(400).json({ error: "Invalid role selection" });
   const uniqueRoleIds = [...new Set(parsed.data.roleIds.map(String))].map(BigInt);
-  const activeRoleCount = await prisma.role.count({
-    where: { roleId: { in: uniqueRoleIds }, status: "ACTIVE" },
+  const activeRoles = await prisma.role.findMany({
+    where: { roleId: { in: uniqueRoleIds }, status: "ACTIVE" }, select: { roleId: true, roleCode: true },
   });
-  if (activeRoleCount !== uniqueRoleIds.length) {
+  if (activeRoles.length !== uniqueRoleIds.length) {
     return res.status(400).json({ error: "Every selected role must be active" });
   }
   const targetUser = await prisma.user.findUnique({
@@ -413,13 +426,29 @@ adminRouter.put("/users/:id/roles", async (req, res) => {
     const adminRole = await prisma.role.findUnique({ where: { roleCode: "SYSTEM_ADMIN" } });
     if (adminRole && !uniqueRoleIds.includes(adminRole.roleId)) return res.status(400).json({ error: "You cannot remove your own system administrator role" });
   }
-  await prisma.$transaction(async (tx) => {
-    await tx.userRole.deleteMany({ where: { userId: userId.data } });
-    if (uniqueRoleIds.length) {
-      await tx.userRole.createMany({ data: uniqueRoleIds.map((roleId) => ({ userId: userId.data, roleId, assignedBy: BigInt(req.user!.userId) })) });
-    }
-  });
-  res.json({ message: "User roles updated" });
+  const isReader = activeRoles.some((role) => role.roleCode === "METER_READER");
+  const existingProfile = await prisma.fieldOfficer.findUnique({ where: { userId: userId.data } });
+  if (isReader && (targetUser.userType !== "STAFF" || (!existingProfile && !parsed.data.fieldProfile))) {
+    return res.status(400).json({ error: "Meter readers need a staff account and field profile details" });
+  }
+  try {
+    await prisma.$transaction(async (tx) => {
+      await tx.userRole.deleteMany({ where: { userId: userId.data } });
+      if (uniqueRoleIds.length) {
+        await tx.userRole.createMany({ data: uniqueRoleIds.map((roleId) => ({ userId: userId.data, roleId, assignedBy: BigInt(req.user!.userId) })) });
+      }
+      if (isReader && parsed.data.fieldProfile) {
+        await tx.fieldOfficer.upsert({
+          where: { userId: userId.data },
+          create: { userId: userId.data, ...parsed.data.fieldProfile, officerType: "METER_READER" },
+          update: { ...parsed.data.fieldProfile, status: "ACTIVE" },
+        });
+      }
+    });
+    res.json({ message: "User roles and field profile updated" });
+  } catch (error) {
+    if (!handlePrismaError(error, res)) throw error;
+  }
 });
 
 adminRouter.get("/roles", async (req, res) => {
